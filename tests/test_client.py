@@ -1,3 +1,5 @@
+import json
+
 import httpx
 import pytest
 
@@ -9,25 +11,31 @@ def make_client(handler):
     return InvestboardClient("https://app.example", "tok", transport=transport)
 
 
-def test_post_run_sends_bearer_and_idempotency_key():
+def test_a_registration_is_posted_with_the_bearer():
     seen = {}
 
     def handler(request: httpx.Request) -> httpx.Response:
         seen["auth"] = request.headers.get("authorization")
-        seen["idem"] = request.headers.get("idempotency-key")
         seen["path"] = request.url.path
+        seen["body"] = json.loads(request.content)
         return httpx.Response(
-            201, json={"data": {"id": "r1"}, "error": None, "meta": {"idempotent": False}}
+            201, json={"data": {"created": True}, "error": None, "meta": {"idempotent": False}}
         )
 
-    client = make_client(handler)
-    result = client.post_run({"framework_run_id": "SAP.DE_2026-09-08_abc12345", "ticker": "SAP.DE"})
-    assert result == {"id": "r1"}
+    assert make_client(handler).register_subject("NVDA") == {"created": True}
     assert seen == {
         "auth": "Bearer tok",
-        "idem": "SAP.DE_2026-09-08_abc12345",
-        "path": "/api/v1/agent/runs",
+        "path": "/api/v1/agent/subjects",
+        "body": {"ticker": "NVDA"},
     }
+
+
+def refusing(status, reason, message="m"):
+    def handler(request: httpx.Request) -> httpx.Response:
+        error = {"code": "X", "message": message, "details": {"reason": reason}}
+        return httpx.Response(status, json={"data": None, "error": error, "meta": {}})
+
+    return make_client(handler)
 
 
 @pytest.mark.parametrize(
@@ -35,38 +43,24 @@ def test_post_run_sends_bearer_and_idempotency_key():
     [
         (401, "unauthorized"),
         (402, "access_paused"),
-        (413, "payload_too_large"),
+        (403, "subject_out_of_scope"),
         (422, "subject_unresolvable"),
         (429, "daily_cap_reached"),
     ],
 )
-def test_post_run_maps_refusals(status, code):
-    def handler(request: httpx.Request) -> httpx.Response:
-        return httpx.Response(
-            status,
-            json={
-                "data": None,
-                "error": {"code": "X", "message": "m", "details": {"reason": code}},
-                "meta": {},
-            },
-        )
-
-    client = make_client(handler)
+def test_a_refusal_keeps_its_status_and_reason(status, code):
     with pytest.raises(InvestboardApiError) as excinfo:
-        client.post_run({"framework_run_id": "SAP.DE_2026-09-08_abc12345"})
+        refusing(status, code).get_policy()
     assert excinfo.value.status == status
     assert excinfo.value.reason == code
 
 
-def test_list_runs_builds_the_query():
-    def handler(request: httpx.Request) -> httpx.Response:
-        assert request.url.params["ticker"] == "SAP.DE"
-        assert request.url.params["limit"] == "5"
-        return httpx.Response(
-            200, json={"data": {"items": [], "next_before": None}, "error": None, "meta": {}}
-        )
-
-    assert make_client(handler).list_runs("SAP.DE") == {"items": [], "next_before": None}
+def test_a_connection_without_the_research_permission_is_told_to_connect_again():
+    """The connections 0.3.0 made hold no such permission, and the server's own
+    sentence names no command."""
+    with pytest.raises(InvestboardApiError) as excinfo:
+        refusing(403, "insufficient_scope").get_position("SAP.DE")
+    assert "Run: tradingagents-investboard connect" in excinfo.value.message
 
 
 def test_the_ohlcv_read_returns_the_csv_text_and_a_refusal_still_reads_the_envelope():

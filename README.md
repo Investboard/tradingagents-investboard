@@ -4,12 +4,12 @@ Connect a locally run [TradingAgents](https://github.com/TauricResearch/TradingA
 your [Investboard](https://app.investboard.de) account.
 
 TradingAgents is a multi-agent research framework that you run on your own machine, on your own LLM
-keys. This package wraps it so that when a run finishes, the completed analysis is posted to your
-Investboard account, where it is stored next to your portfolio and checked against your mandate.
+keys. This package lets it research with what Investboard knows: market data for the instrument, your
+mandate, and the position you already hold.
 
-The analysis itself stays the framework's. This package adds three things to it: your own data
-behind the framework's core data reads, your policy and your position in every agent's context, and
-one HTTP post at the end of the run.
+The analysis itself stays the framework's, and its result is not sent to Investboard. This package adds
+two things to it: your own data behind the framework's core data reads, and your policy and your
+position in every agent's context.
 
 ## Requirements
 
@@ -40,8 +40,8 @@ Or, from source:
 pip install git+https://github.com/Investboard/tradingagents-investboard.git
 ```
 
-`connect` and `status` work without the framework; `analyze` and `replay` check for it before they
-start and tell you what to run if it is missing.
+`connect` works without the framework; `analyze` checks for it before it starts and tells you what to
+run if it is missing.
 
 ## Connect
 
@@ -49,9 +49,13 @@ start and tell you what to run if it is missing.
 tradingagents-investboard connect
 ```
 
-This prints the authorization URL and opens it in your browser, you sign in to Investboard and
-approve access. On a machine with no browser, copy the printed URL. Tokens are written to
+This prints the authorization URL and opens it in your browser, you sign in to Investboard and press
+Allow once. On a machine with no browser, copy the printed URL. Tokens are written to
 `~/.tradingagents/investboard/tokens.json` with owner-only permissions.
+
+That one Allow covers research: market data, your mandate, your position in an instrument you
+research, and registering an instrument for research. It does not let this package change your
+holdings, import anything or run checks.
 
 You connect once per machine. An access token lives a day; when it has run out, the next command
 spends the stored refresh token at Investboard's token endpoint and writes the new pair back to the
@@ -67,19 +71,9 @@ tradingagents-investboard analyze NVDA --register           # research one you d
 tradingagents-investboard analyze SAP.DE --vendor default   # the framework's own data vendors
 ```
 
-The run prints the agent rating and then confirms what Investboard stored, including the mandate
-check verdict.
-
-Two more commands:
-
-```bash
-tradingagents-investboard status SAP.DE   # the runs Investboard holds for one instrument
-tradingagents-investboard replay          # post runs that could not reach Investboard
-```
-
-If a post fails, the run is not lost. The payload is written to
-`~/.tradingagents/investboard/outbox/` and `replay` sends it later. Posts are idempotent, so
-replaying a run that already arrived does not duplicate it.
+The run prints the agent rating. The full result is the framework's own log on your machine: one JSON
+file per ticker and analysis date, under the framework's results directory (by default
+`~/.tradingagents/logs/<ticker>/TradingAgentsStrategy_logs/`).
 
 ## Data
 
@@ -145,6 +139,10 @@ The machine has no usable token: it was never connected, the token file was remo
 refresh token no longer works (you revoked the connection, or the account changed). Run `connect`
 again. `analyze` asks for the token before it starts the analysis, so this never costs you a run.
 
+**`This connection does not include Investboard's permission for research`**
+
+The connection was made by a version before 0.4.0. Run `connect` once and press Allow.
+
 **`Error: Investboard could not be reached while refreshing the connection`**
 
 The refresh got no answer: no network, or Investboard was briefly unavailable. Your connection is
@@ -171,27 +169,6 @@ takes prices, indicators and fundamentals from the framework's own vendors and a
 only for the policy and position blocks. The position block is read under the same cap, so a cap
 fully spent is a wait either way.
 
-**A run finished but the post did not**
-
-The payload is in `~/.tradingagents/investboard/outbox/`, one JSON file per run, and nothing has
-been lost. Run `tradingagents-investboard replay`. It reports what it sent, what Investboard
-refused, and what is still queued, and it exits 1 if anything did not go through. A network outage
-leaves every file in place, so simply run it again when the connection is back.
-
-**A queued entry**
-
-A refusal about your account rather than the run stays in the queue: a lapsed connection, a paused
-subscription, a daily cap already reached. `replay` stops at that entry and leaves it, and every
-entry behind it, exactly where it is. Nothing to rename: clear the cause, then run `replay` again.
-
-**A rejected entry**
-
-A refusal Investboard will repeat for the run itself is set aside rather than retried: a payload it
-cannot parse, a ticker it cannot resolve, a run over the size limit. `replay` renames those to
-`<run id>.json.rejected` and moves on, so one bad entry cannot block the queue. Nothing is deleted.
-Delete the file when you no longer want the run, or drop the `.rejected` suffix to put it back in
-the queue.
-
 ## Use it from Python
 
 ```python
@@ -201,12 +178,11 @@ from tradingagents_investboard.graph import InvestboardTradingAgentsGraph
 
 graph = InvestboardTradingAgentsGraph(debug=False, config=DEFAULT_CONFIG.copy())
 final_state, signal = graph.propagate("SAP.DE", "2026-09-08")
-print(signal, final_state["investboard"])
+print(signal)
 ```
 
 `InvestboardTradingAgentsGraph` is a subclass of `TradingAgentsGraph` with the same behaviour, plus
-the post and the two context blocks. The result of the post is available under
-`final_state["investboard"]`.
+the two context blocks.
 
 That run reads the framework's own data vendors, because nothing pointed them elsewhere. To read
 Investboard data as `analyze` does, import the vendor module, which registers it, and name it in a
@@ -231,35 +207,29 @@ graph = InvestboardTradingAgentsGraph(debug=False, config=config)
 
 ## What Investboard receives
 
-One record per completed run:
+Only what it needs to answer: the ticker you research, the date window and, for a statement, the
+period. `--register` also adds that ticker to the instruments you may research.
 
-- the ticker, the analysis date and when the run started and finished
-- the final decision: rating, executive summary, investment thesis, price target, time horizon
-- the trader proposal, when the run produced one: action, reasoning, entry price, stop loss, sizing
-- the four analyst reports: market, sentiment, news, fundamentals
-- the bull and bear debate and the research manager's call
-- the risk debate and the portfolio manager's decision
-- which models you used, and how many debate rounds you allowed
+## What is never sent to Investboard
 
-A decision the parser cannot read is sent with the rating `REVIEW` and the raw text as its summary.
-It is never coerced into a tradeable rating.
-
-## What never leaves your machine
-
-- your LLM provider keys, which this package never reads and never transmits
+- the result of a run: the rating, the reports and the debates
+- your LLM provider keys, which this package never reads
 - the agent prompts and the framework's internal reasoning traffic
-- the market data the framework pulls while it works
-
-Only the finished run described above is posted, and only to your own Investboard account. The
-data reads go the other way: they ask Investboard for one instrument by ticker, with the date
-window and, for a statement, the period, and the answer comes back to your machine.
+- the market data the framework pulls from its own vendors while it works
 
 ## Configuration
 
 | Variable | Default | Purpose |
 | --- | --- | --- |
 | `INVESTBOARD_BASE_URL` | `https://app.investboard.de` | Point the client at another environment |
-| `TRADINGAGENTS_INVESTBOARD_HOME` | `~/.tradingagents/investboard` | Where tokens and the outbox live |
+| `TRADINGAGENTS_INVESTBOARD_HOME` | `~/.tradingagents/investboard` | Where the tokens live |
+
+## Changed in 0.4.0
+
+- `connect` opens the browser again and asks for the one permission for research.
+- Runs are no longer sent to Investboard, so `status` and `replay` are gone. A run that 0.3.0 left in
+  `~/.tradingagents/investboard/outbox/` stays there as a JSON file; delete it when you no longer
+  want it.
 
 ## Upstream
 

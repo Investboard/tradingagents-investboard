@@ -5,8 +5,8 @@ not published on PyPI: the PyPI project named ``tradingagents`` is an unrelated
 one, so declaring that name would install a stranger's code, and PyPI refuses
 the direct Git reference that would name the right one. Whoever runs
 TradingAgents already has it, from the clone they run it from, so this package
-checks for it when ``analyze`` or ``replay`` starts and says exactly what to do
-otherwise. ``connect`` and ``status`` need no framework and never ask.
+checks for it when ``analyze`` starts and says exactly what to do otherwise.
+``connect`` needs no framework and never asks.
 """
 
 from __future__ import annotations

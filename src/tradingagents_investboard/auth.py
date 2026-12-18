@@ -1,20 +1,29 @@
 """Clerk OAuth for Investboard, through the MCP Python SDK's client flow.
 
-Investboard's MCP server publishes its authorization-server metadata; the SDK
-discovers it, registers this CLI as a public PKCE client, opens the browser for
-consent and stores the tokens here. That happens once, in ``connect``.
+``connect`` reads one Investboard address that needs a connection. Investboard
+answers 401, and the SDK does the rest: it discovers the authorization server
+from Investboard's published metadata, registers this CLI as a public PKCE
+client, opens the browser for consent and stores the tokens here.
 
-Later runs never open an MCP session. Access tokens live one day and the
+The sign-in asks for one permission, ``investboard:research``: market data, the
+owner's mandate, their position in an instrument, and registering an instrument
+for research. It is never asked for more.
+
+No command opens an MCP session. Investboard's MCP server answers an
+``initialize`` without a token, so a session is no reason for the SDK to sign
+in: that is how 0.3.0 ended in "Connection did not produce a token" without ever
+opening the browser.
+
+Later runs use the stored tokens. Access tokens live one day and the
 refresh token is long-lived, so ``access_token`` reads the stored pair,
 returns the access token while it is still fresh, and otherwise exchanges the
 refresh token at the authorization server's token endpoint itself. The SDK
 keeps its expiry bookkeeping in memory, which is no help to a fresh process;
 the ``tokens_obtained_at`` stamp written beside the tokens is.
 
-The HTTP client for the ``connect`` session comes from
-``create_mcp_http_client``: from mcp 2.x the transports speak httpx2, and
-``OAuthClientProvider`` is an ``httpx2.Auth``, so a plain ``httpx.AsyncClient``
-cannot carry it. The REST client in ``client.py``, and the refresh below, stay
+The HTTP client for ``connect`` comes from ``create_mcp_http_client``: from mcp
+2.x ``OAuthClientProvider`` is an ``httpx2.Auth``, so a plain
+``httpx.AsyncClient`` cannot carry it. The REST client in ``client.py``, and the refresh below, stay
 on httpx.
 """
 
@@ -22,21 +31,28 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import os
 import threading
 import time
 import webbrowser
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
+from typing import Any
 from urllib.parse import parse_qs, urlparse
 
 import httpx
 from mcp.client.auth import AuthorizationCodeResult, OAuthClientProvider, TokenStorage
-from mcp.client.session import ClientSession
-from mcp.client.streamable_http import create_mcp_http_client, streamable_http_client
+from mcp.client.streamable_http import create_mcp_http_client
 from mcp.shared.auth import OAuthClientInformationFull, OAuthClientMetadata, OAuthToken
 
 DEFAULT_BASE_URL = "https://app.investboard.de"
+# The whole sign-in request: who the person is, staying signed in, and the one
+# permission for research. Nothing else is ever asked for.
+RESEARCH_SIGN_IN_SCOPE = "openid offline_access investboard:research"
+# The read `connect` signs in with: it needs a connection, changes nothing and
+# is not counted against the daily read cap.
+CONNECT_PATH = "/api/v1/agent/context/policy"
 CALLBACK_PORT = 8765
 TOKEN_DIR = Path(
     os.environ.get("TRADINGAGENTS_INVESTBOARD_HOME", Path.home() / ".tradingagents" / "investboard")
@@ -103,6 +119,43 @@ class FileTokenStorage(TokenStorage):
         self.write(data)
 
 
+class _NewConnection(FileTokenStorage):
+    """The token file as ``connect`` sees it: no token is stored yet.
+
+    ``connect`` is what a person runs to be asked again, so a token already on
+    disk must not answer for them: one from before the research permission
+    would be accepted at ``CONNECT_PATH`` and leave every data read refused.
+    The stored pair stays in the file until a new one replaces it, so a sign-in
+    that is given up leaves the earlier connection as it was. The client
+    registration is kept, because a new one would be a second connection in
+    Investboard.
+    """
+
+    def __init__(self, path: Path | None = None):
+        super().__init__(path)
+        self.received: OAuthToken | None = None
+
+    async def get_tokens(self) -> OAuthToken | None:
+        return self.received
+
+    async def set_tokens(self, tokens: OAuthToken) -> None:
+        self.received = tokens
+        self.store_tokens(tokens)
+
+
+class _ResearchClientMetadata(OAuthClientMetadata):
+    """Client metadata whose scope is the research request, whatever is assigned.
+
+    The SDK replaces ``scope`` during the flow with the scopes the server
+    advertises. Investboard advertises the permission an ordinary AI agent asks
+    for, which covers the holdings, imports and checks: a research tool must not
+    end up asking for that.
+    """
+
+    def __setattr__(self, name: str, value: Any) -> None:
+        super().__setattr__(name, RESEARCH_SIGN_IN_SCOPE if name == "scope" else value)
+
+
 def parse_callback_query(raw_query: str) -> dict[str, str | None]:
     """Read the authorization response out of the redirect's query string.
 
@@ -123,11 +176,8 @@ def parse_callback_query(raw_query: str) -> dict[str, str | None]:
 class _CallbackServer:
     """Loopback listener for the OAuth redirect.
 
-    The port is bound in :meth:`start`, not here. Every command builds a
-    provider, but only the interactive ``connect`` flow ever needs the
-    listener; binding eagerly made a second provider in the same process
-    (the ``replay`` loop, which asks for a token once per outbox entry)
-    fail with "Address already in use".
+    The port is bound in :meth:`start`, when the browser is about to open, and
+    not when the provider is built: the flow can end before that point.
     """
 
     def __init__(self, port: int = CALLBACK_PORT):
@@ -200,12 +250,10 @@ class _CallbackServer:
         raise TimeoutError("Timed out waiting for the browser to return")
 
 
-def _provider(storage: FileTokenStorage, interactive: bool) -> OAuthClientProvider:
+def _provider(storage: TokenStorage) -> OAuthClientProvider:
     server = _CallbackServer()
 
     async def redirect(url: str) -> None:
-        if not interactive:
-            raise RuntimeError(NOT_CONNECTED)
         server.start()
         # Printed before the browser is opened: on a headless machine the open
         # silently does nothing, and the URL is all the user has to work with.
@@ -220,14 +268,17 @@ def _provider(storage: FileTokenStorage, interactive: bool) -> OAuthClientProvid
             server.stop()
 
     return OAuthClientProvider(
-        server_url=base_url(),
-        client_metadata=OAuthClientMetadata.model_validate(
+        # The protected resource the token is issued for. The REST addresses
+        # accept it, and the metadata is published for this address.
+        server_url=f"{base_url()}/mcp",
+        client_metadata=_ResearchClientMetadata.model_validate(
             {
                 "client_name": "TradingAgents connect",
                 "redirect_uris": [f"http://127.0.0.1:{CALLBACK_PORT}/callback"],
                 "grant_types": ["authorization_code", "refresh_token"],
                 "response_types": ["code"],
                 "token_endpoint_auth_method": "none",
+                "scope": RESEARCH_SIGN_IN_SCOPE,
             }
         ),
         storage=storage,
@@ -236,24 +287,46 @@ def _provider(storage: FileTokenStorage, interactive: bool) -> OAuthClientProvid
     )
 
 
-async def _touch_session(interactive: bool) -> OAuthToken:
-    storage = FileTokenStorage()
-    provider = _provider(storage, interactive)
-    async with (
-        create_mcp_http_client(auth=provider) as http,
-        streamable_http_client(url=f"{base_url()}/mcp", http_client=http) as (read, write),
-        ClientSession(read, write) as session,
-    ):
-        await session.initialize()
-    tokens = await storage.get_tokens()
-    if tokens is None:
-        raise RuntimeError("Connection did not produce a token")
-    return tokens
+def _refusal_message(body: Any, status: int) -> str:
+    """Why Investboard refused, in its own words where it sent any."""
+    error = body.get("error") if isinstance(body, dict) else None
+    message = error.get("message") if isinstance(error, dict) else None
+    return str(message) if message else f"HTTP {status}"
+
+
+async def _sign_in() -> None:
+    """Sign in through the browser and store the tokens.
+
+    One read of ``CONNECT_PATH`` without a token. The provider answers the 401
+    with the whole OAuth flow and sends the read again with the new token, so
+    the last answer also says whether Investboard accepts the connection. No
+    mandate on file (404) is an answer to the read, not a refusal.
+    """
+    storage = _NewConnection()
+    async with create_mcp_http_client(auth=_provider(storage)) as http:
+        response = await http.get(
+            f"{base_url()}{CONNECT_PATH}", headers={"accept": "application/json"}
+        )
+    if storage.received is None:
+        raise RuntimeError(f"Investboard did not ask for a sign-in (HTTP {response.status_code}).")
+    if response.status_code < 400 or response.status_code == 404:
+        return
+    try:
+        body = response.json()
+    except ValueError:
+        body = None
+    raise RuntimeError(
+        f"Signed in, but Investboard refused the connection: "
+        f"{_refusal_message(body, response.status_code)}"
+    )
 
 
 def connect() -> None:
-    """Interactive first-time connection: browser consent, registration, tokens."""
-    asyncio.run(_touch_session(interactive=True))
+    """Connect once: browser consent, registration, tokens."""
+    # The SDK logs a traceback for every error it also raises. The command
+    # reports the raised one in a line of its own.
+    logging.getLogger("mcp.client.auth").setLevel(logging.CRITICAL)
+    asyncio.run(_sign_in())
 
 
 def _discover_token_endpoint(http: httpx.Client) -> str:
@@ -325,7 +398,7 @@ def _refresh(storage: FileTokenStorage, data: dict, transport: httpx.BaseTranspo
 
 
 def access_token(transport: httpx.BaseTransport | None = None) -> str:
-    """A usable access token, without a browser and without an MCP session.
+    """A usable access token, without a browser.
 
     Reads what ``connect`` stored, hands back the access token while it is still
     fresh, and otherwise spends the refresh token. A missing or refused

@@ -87,62 +87,11 @@ def test_a_failure_is_one_line_not_a_traceback(monkeypatch):
 
     monkeypatch.setattr(auth, "access_token", explode)
 
-    result = runner.invoke(cli.app, ["status", "SAP.DE"])
+    result = runner.invoke(cli.app, ["analyze", "SAP.DE", "--date", "2026-09-08"])
 
     assert result.exit_code == 1
     assert result.output.strip() == "Error: the endpoint moved"
     assert "Traceback" not in result.output
-
-
-def test_replay_reports_the_counts_and_fails_when_anything_was_rejected(monkeypatch):
-    """The counts are the report and stay on stdout; the failure is an error and
-    goes where every other error goes, so a pipeline sees it."""
-    import tradingagents_investboard.graph as graph
-
-    monkeypatch.setattr(
-        graph, "replay_outbox", lambda: {"sent": ["a"], "rejected": ["b"], "failed": []}
-    )
-
-    result = runner.invoke(cli.app, ["replay"])
-
-    assert result.exit_code == 1
-    assert "Sent 1, rejected 1, still queued 0." in result.stdout
-    assert "Rejected: b" in result.stdout
-    assert result.stderr.startswith("Error: Not every run reached Investboard")
-
-
-def test_a_failed_post_reports_the_outbox_as_an_error(connected, monkeypatch):
-    """The run itself succeeded, so the rating is a result and belongs on
-    stdout; the post did not, and that is an error like any other."""
-    import tradingagents_investboard.graph as graph
-
-    class FakeGraph:
-        def __init__(self, *args, **kwargs):
-            pass
-
-        def propagate(self, ticker, analysis_date, asset_type="stock"):
-            outcome = {"stored": None, "outbox": "/outbox/run-1.json", "error": "503 down"}
-            return {"investboard": outcome}, "Overweight"
-
-    monkeypatch.setattr(graph, "InvestboardTradingAgentsGraph", FakeGraph)
-
-    result = runner.invoke(cli.app, ["analyze", "SAP.DE", "--date", "2026-09-08"])
-
-    assert result.exit_code == 1
-    assert result.stdout.strip() == "Agent rating: Overweight"
-    assert result.stderr.startswith("Error: Investboard post failed (503 down).")
-    assert "/outbox/run-1.json" in result.stderr
-
-
-def test_replay_of_an_empty_outbox_succeeds(monkeypatch):
-    import tradingagents_investboard.graph as graph
-
-    monkeypatch.setattr(graph, "replay_outbox", lambda: {"sent": [], "rejected": [], "failed": []})
-
-    result = runner.invoke(cli.app, ["replay"])
-
-    assert result.exit_code == 0
-    assert "Outbox is empty." in result.output
 
 
 def test_analyze_points_the_core_categories_at_investboard_without_touching_the_default(
@@ -159,8 +108,7 @@ def test_analyze_points_the_core_categories_at_investboard_without_touching_the_
             captured["config"] = config
 
         def propagate(self, ticker, trade_date, asset_type="stock"):
-            stored = {"id": "run-1", "check": None, "check_skipped_reason": "no_sizing"}
-            return {"investboard": {"stored": stored}}, "Hold"
+            return {}, "Hold"
 
     monkeypatch.setattr("tradingagents_investboard.graph.InvestboardTradingAgentsGraph", FakeGraph)
     before = dict(DEFAULT_CONFIG["data_vendors"])
@@ -187,8 +135,7 @@ def test_analyze_keeps_the_framework_vendors_on_request(connected, monkeypatch):
             captured["config"] = config
 
         def propagate(self, ticker, trade_date, asset_type="stock"):
-            stored = {"id": "run-1", "check": None, "check_skipped_reason": None}
-            return {"investboard": {"stored": stored}}, "Hold"
+            return {}, "Hold"
 
     monkeypatch.setattr("tradingagents_investboard.graph.InvestboardTradingAgentsGraph", FakeGraph)
 
@@ -236,8 +183,7 @@ def test_analyze_registers_the_subject_first_when_asked(connected, monkeypatch):
             pass
 
         def propagate(self, ticker, trade_date, asset_type="stock"):
-            stored = {"id": "run-1", "check": None, "check_skipped_reason": None}
-            return {"investboard": {"stored": stored}}, "Hold"
+            return {}, "Hold"
 
     monkeypatch.setattr("tradingagents_investboard.client.InvestboardClient", FakeClient)
     monkeypatch.setattr("tradingagents_investboard.graph.InvestboardTradingAgentsGraph", FakeGraph)
@@ -268,8 +214,7 @@ def test_a_second_registration_says_so(connected, monkeypatch):
             pass
 
         def propagate(self, ticker, trade_date, asset_type="stock"):
-            stored = {"id": "run-1", "check": None, "check_skipped_reason": None}
-            return {"investboard": {"stored": stored}}, "Hold"
+            return {}, "Hold"
 
     monkeypatch.setattr("tradingagents_investboard.client.InvestboardClient", FakeClient)
     monkeypatch.setattr("tradingagents_investboard.graph.InvestboardTradingAgentsGraph", FakeGraph)
@@ -291,40 +236,33 @@ def test_analyze_stops_before_any_model_runs_when_the_framework_is_missing(conne
     assert "Error: TradingAgents is not installed. X" in result.output
 
 
-def test_replay_asks_for_the_framework_too(monkeypatch):
-    # `replay` imports `.graph`, which imports the framework at module scope.
-    from tradingagents_investboard import _framework
+def test_the_run_stays_on_the_machine(connected, monkeypatch):
+    """The research permission covers reads and registration, nothing that sends
+    a result back, so `analyze` ends with the rating and makes no request."""
 
-    monkeypatch.setattr(_framework, "missing", lambda: "TradingAgents is not installed. X")
+    class FakeGraph:
+        def __init__(self, debug=False, config=None):
+            pass
 
-    result = runner.invoke(cli.app, ["replay"])
+        def propagate(self, ticker, trade_date, asset_type="stock"):
+            return {}, "Overweight"
 
-    assert result.exit_code == 1
-    assert "Error: TradingAgents is not installed. X" in result.output
-
-
-def test_status_needs_no_framework(connected, monkeypatch):
-    from tradingagents_investboard import _framework, client
-
-    def boom():
-        raise AssertionError("status must not ask for the framework")
-
-    monkeypatch.setattr(_framework, "require", boom)
-
-    class _Client:
+    class NoClient:
         def __init__(self, *args, **kwargs):
-            pass
+            raise AssertionError("nothing is sent after the run")
 
-        def list_runs(self, ticker):
-            return {"items": []}
+    monkeypatch.setattr("tradingagents_investboard.graph.InvestboardTradingAgentsGraph", FakeGraph)
+    monkeypatch.setattr("tradingagents_investboard.client.InvestboardClient", NoClient)
 
-        def close(self):
-            pass
+    result = runner.invoke(cli.app, ["analyze", "SAP.DE", "--date", "2026-09-08"])
 
-    # `status` imports the class inside the function, so the patch is seen.
-    monkeypatch.setattr(client, "InvestboardClient", _Client)
+    assert result.exit_code == 0, result.output
+    assert result.output.strip() == "Agent rating: Overweight"
 
-    result = runner.invoke(cli.app, ["status", "SAP.DE"])
 
-    assert result.exit_code == 0
-    assert "No runs stored yet." in result.output
+def test_there_are_two_commands():
+    """`status` read the stored runs and `replay` sent them; both are gone."""
+    assert sorted(command.callback.__name__ for command in cli.app.registered_commands) == [
+        "analyze",
+        "connect",
+    ]

@@ -18,6 +18,14 @@ REASON_BY_STATUS = {
 }
 
 
+# A connection from before 0.4.0 holds no permission for research, and only a new
+# sign-in can ask for it.
+RECONNECT = (
+    "This connection does not include Investboard's permission for research. "
+    "Run: tradingagents-investboard connect"
+)
+
+
 class InvestboardApiError(Exception):
     def __init__(self, status: int, reason: str, message: str):
         super().__init__(f"{status} {reason}: {message}")
@@ -57,6 +65,8 @@ class InvestboardClient:
             details = error.get("details") or {}
             reason = details.get("reason") or REASON_BY_STATUS.get(response.status_code, "error")
             message = error.get("message") or response.text[:200]
+            if reason == "insufficient_scope":
+                raise InvestboardApiError(response.status_code, reason, RECONNECT)
             # A 4xx is the caller's problem to fix, and `details` is where the
             # server says which field it objected to. Without it a validation
             # failure reads as "422 subject_unresolvable: Invalid payload".
@@ -64,20 +74,6 @@ class InvestboardClient:
                 message = f"{message} (details: {json.dumps(details, default=str)[:500]})"
             raise InvestboardApiError(response.status_code, reason, message)
         return body.get("data")
-
-    def post_run(self, payload: dict[str, Any]) -> Any:
-        response = self._client.post(
-            "/api/v1/agent/runs",
-            json=payload,
-            headers={"idempotency-key": str(payload.get("framework_run_id", ""))},
-        )
-        return self._unwrap(response)
-
-    def list_runs(self, ticker: str, limit: int = 5) -> Any:
-        response = self._client.get(
-            "/api/v1/agent/runs", params={"ticker": ticker, "limit": str(limit)}
-        )
-        return self._unwrap(response)
 
     def _unwrap_text(self, response: httpx.Response) -> str:
         """A raw-body read (text/csv): a refusal still arrives as the JSON envelope."""

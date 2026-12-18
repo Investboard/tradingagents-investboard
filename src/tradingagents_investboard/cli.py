@@ -1,4 +1,4 @@
-"""tradingagents-investboard: connect, analyze, status, replay."""
+"""tradingagents-investboard: connect, analyze."""
 
 from __future__ import annotations
 
@@ -112,7 +112,7 @@ def analyze(
         help="Register the ticker as a research subject first, so the data reads are in scope.",
     ),
 ) -> None:
-    """Run TradingAgents and post the result to Investboard."""
+    """Run TradingAgents with your Investboard data, mandate and position."""
     from . import _framework
 
     # Before the token, before the date checks' network reads, before an hour
@@ -172,69 +172,8 @@ def analyze(
             }
         )
     graph = InvestboardTradingAgentsGraph(debug=False, config=config)
-    final_state, signal = graph.propagate(ticker, analysis_date, asset_type=asset_type)
+    _, signal = graph.propagate(ticker, analysis_date, asset_type=asset_type)
     typer.echo(f"Agent rating: {signal}")
-    outcome = final_state.get("investboard") or {}
-    stored = outcome.get("stored")
-    if stored:
-        check = stored.get("check")
-        skipped = stored.get("check_skipped_reason")
-        verdict = check["status"] if check else f"none ({skipped})"
-        typer.echo(f"Stored in Investboard as {stored['id']}. Mandate check: {verdict}")
-    else:
-        _fail(
-            f"Investboard post failed ({outcome.get('error')}). "
-            f"Saved to {outcome.get('outbox')}; run: tradingagents-investboard replay"
-        )
-
-
-@app.command()
-@_reported
-def status(ticker: str = typer.Argument(..., help="Exchange-suffixed ticker")) -> None:
-    """List the runs Investboard holds for one instrument."""
-    from .auth import access_token, base_url
-    from .client import InvestboardClient
-
-    client = InvestboardClient(base_url(), access_token())
-    try:
-        data = client.list_runs(_checked_ticker(ticker))
-    finally:
-        client.close()
-    for item in data.get("items", []):
-        check = item.get("check")
-        verdict = check["status"] if check else "none"
-        typer.echo(f"{item['as_of_date']}  {item['decision']['rating']:<12} mandate: {verdict}")
-    if not data.get("items"):
-        typer.echo("No runs stored yet.")
-
-
-@app.command()
-@_reported
-def replay() -> None:
-    """Post runs that failed to reach Investboard."""
-    from . import _framework
-
-    # `.graph` imports the framework at module scope; say what is missing
-    # rather than let that import fail with a bare module name.
-    _framework.require()
-
-    from .graph import replay_outbox
-
-    outcome = replay_outbox()
-    if not any(outcome.values()):
-        typer.echo("Outbox is empty.")
-        return
-    typer.echo(
-        f"Sent {len(outcome['sent'])}, rejected {len(outcome['rejected'])}, "
-        f"still queued {len(outcome['failed'])}."
-    )
-    for run_id in outcome["rejected"]:
-        typer.echo(f"Rejected: {run_id} (kept as .rejected, Investboard will not accept it)")
-    if outcome["rejected"] or outcome["failed"]:
-        _fail(
-            "Not every run reached Investboard. A queued run is retried by the next replay; "
-            "a rejected one is kept on disk and needs you."
-        )
 
 
 if __name__ == "__main__":
