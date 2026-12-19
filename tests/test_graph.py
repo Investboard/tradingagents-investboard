@@ -24,14 +24,17 @@ def test_the_instrument_context_carries_the_two_blocks(monkeypatch):
     monkeypatch.setattr(
         TradingAgentsGraph,
         "resolve_instrument_context",
-        lambda self, ticker, asset_type="stock": f"The instrument to analyze is `{ticker}`.",
+        lambda self, ticker, asset_type="stock", trade_date=None: (
+            f"The instrument to analyze is `{ticker}` on {trade_date}."
+        ),
     )
     monkeypatch.setattr(context_module, "instrument_context_blocks", blocks)
 
     instance = graph.InvestboardTradingAgentsGraph.__new__(graph.InvestboardTradingAgentsGraph)
-    text = instance.resolve_instrument_context("SAP.DE")
+    # As `propagate` calls it: the ticker, the asset type and the run's date.
+    text = instance.resolve_instrument_context("SAP.DE", "stock", "2026-09-08")
 
-    assert text == "The instrument to analyze is `SAP.DE`.\n\nPOLICY\n\nPOSITION"
+    assert text == "The instrument to analyze is `SAP.DE` on 2026-09-08.\n\nPOLICY\n\nPOSITION"
     assert seen["ticker"] == "SAP.DE"
     # The client holds a connection pool and is used once, so the run must not
     # leave it open behind the graph.

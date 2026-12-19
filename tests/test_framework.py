@@ -1,4 +1,6 @@
-import builtins
+import sys
+import types
+from importlib.machinery import ModuleSpec
 
 import pytest
 
@@ -11,14 +13,10 @@ def test_the_installed_framework_is_recognised():
 
 
 def test_no_framework_at_all_names_the_install_command(monkeypatch):
-    real_import = builtins.__import__
+    def refuse(name):
+        raise ImportError(name)
 
-    def refuse(name, *args, **kwargs):
-        if name.startswith("tradingagents.") or name == "tradingagents":
-            raise ImportError(name)
-        return real_import(name, *args, **kwargs)
-
-    monkeypatch.setattr(builtins, "__import__", refuse)
+    monkeypatch.setattr(_framework, "import_module", refuse)
 
     message = _framework.missing()
 
@@ -27,18 +25,37 @@ def test_no_framework_at_all_names_the_install_command(monkeypatch):
     assert "TauricResearch" in message
 
 
-def test_the_pypi_namesake_is_told_apart_from_the_framework(monkeypatch):
-    # A package called `tradingagents` that lacks the vendor registry is the
-    # unrelated project that owns the name on PyPI, not the framework.
-    import types
+def install(monkeypatch, *modules):
+    """Replace the installed framework with bare modules of these names."""
+    for name in [n for n in sys.modules if n.split(".")[0] == "tradingagents"]:
+        monkeypatch.delitem(sys.modules, name)
+    for name in ("tradingagents", *modules):
+        module = types.ModuleType(name)
+        module.__path__ = []
+        module.__spec__ = ModuleSpec(name, None, is_package=True)
+        monkeypatch.setitem(sys.modules, name, module)
 
-    impostor = types.ModuleType("tradingagents.dataflows.interface")
-    monkeypatch.setattr(_framework, "_load_interface", lambda: impostor)
+
+def test_the_pypi_namesake_is_told_apart_from_the_framework(monkeypatch):
+    # A package called `tradingagents` that lacks the vendor table is the
+    # unrelated project that owns the name on PyPI, not the framework.
+    install(monkeypatch)
 
     message = _framework.missing()
 
     assert message is not None
     assert "different project" in message
+    assert _framework.INSTALL_COMMAND in message
+
+
+def test_an_older_framework_is_told_to_update(monkeypatch):
+    # Releases up to 0.4 kept the vendor table in `dataflows.interface`.
+    install(monkeypatch, "tradingagents.dataflows", "tradingagents.dataflows.interface")
+
+    message = _framework.missing()
+
+    assert message is not None
+    assert "too old" in message
     assert _framework.INSTALL_COMMAND in message
 
 

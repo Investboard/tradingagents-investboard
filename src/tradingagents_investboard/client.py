@@ -18,10 +18,10 @@ REASON_BY_STATUS = {
 }
 
 
-# A connection from before 0.4.0 holds no permission for research, and only a new
-# sign-in can ask for it.
+# An older connection can lack what these reads need, and only a new sign-in can
+# ask for it. The server's own sentence names no command.
 RECONNECT = (
-    "This connection does not include Investboard's permission for research. "
+    "This connection does not cover market data and your position. "
     "Run: tradingagents-investboard connect"
 )
 
@@ -117,22 +117,6 @@ class InvestboardClient:
         if as_of:
             params["asOf"] = as_of
         return self._unwrap(self._client.get("/api/v1/agent/data/statements", params=params))
-
-    def get_news(self, ticker: str, start_date: str, end_date: str) -> Any:
-        return self._unwrap(
-            self._client.get(
-                "/api/v1/agent/data/news",
-                params={"ticker": ticker, "from": start_date, "to": end_date},
-            )
-        )
-
-    def get_insider(self, ticker: str, start_date: str, end_date: str) -> Any:
-        return self._unwrap(
-            self._client.get(
-                "/api/v1/agent/data/insider",
-                params={"ticker": ticker, "from": start_date, "to": end_date},
-            )
-        )
 
     def register_subject(self, ticker: str) -> Any:
         return self._unwrap(self._client.post("/api/v1/agent/subjects", json={"ticker": ticker}))

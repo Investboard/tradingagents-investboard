@@ -5,7 +5,7 @@ from __future__ import annotations
 import functools
 import re
 from collections.abc import Callable
-from datetime import date, datetime, timezone
+from datetime import UTC, date, datetime
 from typing import Any, TypeVar
 
 import typer
@@ -62,7 +62,7 @@ def _fail(message: str) -> None:
 
 def _today() -> str:
     """Today in the machine's own timezone, as YYYY-MM-DD."""
-    return datetime.now(timezone.utc).astimezone().date().isoformat()
+    return datetime.now(UTC).astimezone().date().isoformat()
 
 
 def _checked_date(value: str) -> str:
@@ -165,10 +165,6 @@ def analyze(
                 "core_stock_apis": "investboard",
                 "technical_indicators": "investboard",
                 "fundamental_data": "investboard",
-                # get_global_news is not ours, and a category naming us alone
-                # would raise for it; the chain serves it from yfinance, and
-                # falls back there on a rate limit from us.
-                "news_data": "investboard,yfinance",
             }
         )
     graph = InvestboardTradingAgentsGraph(debug=False, config=config)

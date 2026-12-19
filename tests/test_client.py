@@ -55,9 +55,8 @@ def test_a_refusal_keeps_its_status_and_reason(status, code):
     assert excinfo.value.reason == code
 
 
-def test_a_connection_without_the_research_permission_is_told_to_connect_again():
-    """The connections 0.3.0 made hold no such permission, and the server's own
-    sentence names no command."""
+def test_a_connection_that_lacks_the_permission_is_told_to_connect_again():
+    """The server's own sentence names no command."""
     with pytest.raises(InvestboardApiError) as excinfo:
         refusing(403, "insufficient_scope").get_position("SAP.DE")
     assert "Run: tradingagents-investboard connect" in excinfo.value.message
@@ -99,8 +98,6 @@ def test_the_json_reads_unwrap_data():
     fundamentals = client.get_fundamentals("SAP.DE", "2026-09-08")
     assert fundamentals["path"] == "/api/v1/agent/data/fundamentals"
     assert client.get_statements("SAP.DE", "income", "quarterly")["path"].endswith("/statements")
-    assert client.get_news("SAP.DE", "2026-09-01", "2026-09-08")["path"].endswith("/news")
-    assert client.get_insider("SAP.DE", "2026-09-01", "2026-09-08")["path"].endswith("/insider")
     assert client.register_subject("SAP.DE")["path"].endswith("/subjects")
     assert client.get_policy()["path"].endswith("/context/policy")
     assert client.get_position("SAP.DE")["path"].endswith("/context/position")

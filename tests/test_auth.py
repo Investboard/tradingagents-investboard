@@ -80,7 +80,7 @@ def test_building_a_provider_does_not_bind_the_callback_port(tmp_path):
 
 
 APP = "https://app.example"
-REQUEST = "openid offline_access investboard:research"
+REQUEST = "openid offline_access investboard:use"
 
 
 class Investboard:
@@ -110,7 +110,7 @@ class Investboard:
         self.requests.append(request)
         url = str(request.url).split("?")[0]
         if url == f"{APP}{auth.CONNECT_PATH}":
-            if request.headers.get("authorization") != "Bearer research-token":
+            if request.headers.get("authorization") != "Bearer new-token":
                 return httpx2.Response(401, json={"data": None, "error": {"message": "no"}})
             status, body = self.answer
             return httpx2.Response(status, json=body)
@@ -146,7 +146,7 @@ class Investboard:
             return httpx2.Response(
                 200,
                 json={
-                    "access_token": "research-token",
+                    "access_token": "new-token",
                     "token_type": "Bearer",
                     "expires_in": 86400,
                     "refresh_token": "refresh-1",
@@ -180,13 +180,8 @@ def home(tmp_path, monkeypatch):
     return tmp_path / "tokens.json"
 
 
-def test_connect_asks_for_the_research_permission_and_nothing_else(home, monkeypatch):
-    """The whole sign-in, through the SDK's own flow.
-
-    The SDK replaces the client's scope with what the server advertises, which
-    would be the full Allow of an AI agent. Every place a scope is sent has to
-    carry the research request instead.
-    """
+def test_connect_opens_the_browser_and_asks_for_the_one_permission(home, monkeypatch):
+    """The whole sign-in, through the SDK's own flow."""
     server = Investboard(monkeypatch)
 
     auth.connect()
@@ -198,9 +193,9 @@ def test_connect_asks_for_the_research_permission_and_nothing_else(home, monkeyp
     assert server.authorize["resource"] == f"{APP}/mcp"
     assert server.exchanged["resource"] == f"{APP}/mcp"
     stored = json.loads(home.read_text(encoding="utf-8"))
-    assert stored["tokens"]["access_token"] == "research-token"
+    assert stored["tokens"]["access_token"] == "new-token"
     assert stored["client"]["client_id"] == "client-1"
-    assert auth.access_token() == "research-token"
+    assert auth.access_token() == "new-token"
 
 
 def test_connect_never_opens_an_mcp_session(home, monkeypatch):
@@ -213,9 +208,8 @@ def test_connect_never_opens_an_mcp_session(home, monkeypatch):
 
 
 def test_connect_replaces_a_stored_token_and_keeps_the_registration(home, monkeypatch):
-    """A 0.3.0 connection still reads the mandate, so its token would answer the
-    sign-in read and every data read would stay refused. A second registration
-    would be a second connection in Investboard."""
+    """An older token can answer the sign-in read and still be refused every data
+    read. A second registration would be a second connection in Investboard."""
     _store(home.parent, monkeypatch, obtained_at=time.time(), access="old")
     data = json.loads(home.read_text(encoding="utf-8"))
     data["client"]["issuer"] = ISSUER
@@ -228,7 +222,7 @@ def test_connect_replaces_a_stored_token_and_keeps_the_registration(home, monkey
     assert server.authorize["scope"] == REQUEST
     assert server.authorize["client_id"] == "client-1"
     assert server.registered is None
-    assert auth.access_token() == "research-token"
+    assert auth.access_token() == "new-token"
 
 
 def test_a_sign_in_that_is_given_up_keeps_the_connection_there_was(home, monkeypatch):
@@ -248,7 +242,7 @@ def test_an_owner_without_a_mandate_is_connected(home, monkeypatch):
 
     auth.connect()
 
-    assert auth.access_token() == "research-token"
+    assert auth.access_token() == "new-token"
 
 
 def test_a_refused_connection_says_why(home, monkeypatch):

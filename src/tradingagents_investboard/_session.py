@@ -8,7 +8,6 @@ to reason about the connection and one place for a test to route.
 
 from __future__ import annotations
 
-import logging
 import threading
 from collections.abc import Callable
 from typing import Any
@@ -17,13 +16,11 @@ import httpx
 from tradingagents.dataflows.errors import (
     NoMarketDataError,
     VendorNotConfiguredError,
-    VendorRateLimitError,
+    VendorUnavailableError,
 )
 
 from .auth import NOT_CONNECTED, UNREACHABLE, access_token, base_url
 from .client import InvestboardApiError, InvestboardClient
-
-logger = logging.getLogger(__name__)
 
 # Test seam: a MockTransport routed through here never reads the token file.
 _transport: httpx.BaseTransport | None = None
@@ -122,15 +119,16 @@ def _named(error: InvestboardApiError) -> str:
 def _translate(error: Exception, symbol: str) -> Exception:
     """The framework's own error taxonomy, so its vendor chain can act on ours.
 
-    A cap, a provider outage or a transport that never answered is a rate limit
-    to the router (next vendor, or wait). A credential fault, a paused account,
-    an instrument outside the data scope and a connection that was never made
-    are a configuration the user has to fix, and the message carries the
-    server's hint so the CLI prints the next step. An instrument the provider
-    does not carry is no market data.
+    A cap, a provider outage or a transport that never answered is an unavailable
+    vendor to the router: it asks the next one, and with none left it gives the
+    agents our sentence and the run continues. A credential fault, a paused
+    account, an instrument outside the data scope and a connection that was
+    never made are a configuration the user has to fix, and the message carries
+    the server's hint so the CLI prints the next step. An instrument the
+    provider does not carry is no market data.
     """
     if isinstance(error, httpx.TransportError):
-        return VendorRateLimitError(f"Investboard: the read did not complete: {error}")
+        return VendorUnavailableError(f"Investboard: the read did not complete: {error}")
     if isinstance(error, RuntimeError):
         # What `auth` raises: a connection that was never made or was revoked,
         # where `connect` is the remedy, and a refresh that got no answer,
@@ -138,13 +136,13 @@ def _translate(error: Exception, symbol: str) -> Exception:
         if str(error) == NOT_CONNECTED:
             return VendorNotConfiguredError(f"Investboard: {error}")
         if str(error) == UNREACHABLE:
-            return VendorRateLimitError(f"Investboard: {error}")
+            return VendorUnavailableError(f"Investboard: {error}")
         if CLIENT_CLOSED in str(error):
             # What httpx raises when a rotation closed the client under an
             # in-flight read (see `_client`). Nothing about the read itself
             # failed and the next attempt takes the current client, so this is
             # a "send it again", not a configuration the user has to fix.
-            return VendorRateLimitError(
+            return VendorUnavailableError(
                 f"Investboard: the client was rotated mid-request, send the read again: {error}"
             )
         return error
@@ -153,7 +151,7 @@ def _translate(error: Exception, symbol: str) -> Exception:
             # `_unwrap` folds `details` into the message on a 4xx only, so a
             # 503 arrives without its reason: without naming it here, a daily
             # cap and a provider outage read as the same sentence.
-            return VendorRateLimitError(f"Investboard: {_named(error)}")
+            return VendorUnavailableError(f"Investboard: {_named(error)}")
         if error.status in (401, 402, 403):
             return VendorNotConfiguredError(f"Investboard: {_named(error)}")
         if error.status == 422:
@@ -162,18 +160,11 @@ def _translate(error: Exception, symbol: str) -> Exception:
 
 
 def _call(symbol: str, fn: Callable[[InvestboardClient], Any]) -> Any:
-    """One read, with a refusal translated on its way out and a rate limit logged.
+    """One read, with a refusal translated on its way out.
 
-    The log line is what a rate limit leaves behind. ``route_to_vendor`` keeps a
-    ``VendorNotConfiguredError`` as its ``first_error`` and raises it when the
-    chain is exhausted, so that message reaches the user; it keeps nothing for a
-    ``VendorRateLimitError``, which only moves it to the next vendor. The CLI
-    names Investboard as the only vendor for prices, indicators and
-    fundamentals, so there is no next vendor there and the framework ends the
-    chain with a bare ``RuntimeError("No available vendor for ...")``. The daily
-    cap, the provider outage, the reason and any wait the server named all
-    disappear into that sentence, so the translated message is written to the
-    run's log before the raise, where the reader can still act on it.
+    Nothing is logged here: the framework's router logs a vendor it could not
+    use together with the reason, and carries that reason into what the agents
+    read.
     """
     try:
         return fn(_client())
@@ -181,6 +172,4 @@ def _call(symbol: str, fn: Callable[[InvestboardClient], Any]) -> Any:
         translated = _translate(error, symbol)
         if translated is error:
             raise
-        if isinstance(translated, VendorRateLimitError):
-            logger.warning("%s", translated)
         raise translated from error

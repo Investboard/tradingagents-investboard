@@ -11,41 +11,59 @@ checks for it when ``analyze`` starts and says exactly what to do otherwise.
 
 from __future__ import annotations
 
-from types import ModuleType
+from importlib import import_module
+from importlib.util import find_spec
 
-# The tag this release is tested against.
-FRAMEWORK_TAG = "v0.4.0"
+# The tag this release is tested against. It is also the last line this package
+# can plug into: TradingAgents 1.0 is no longer a Python package.
+FRAMEWORK_TAG = "v0.7.1"
 INSTALL_COMMAND = (
     "pip install git+https://github.com/TauricResearch/TradingAgents.git@" + FRAMEWORK_TAG
 )
 
 
 class FrameworkMissing(RuntimeError):
-    """The framework is absent, or the installed ``tradingagents`` is not it."""
+    """The framework is absent, too old, or the installed ``tradingagents`` is not it."""
 
 
-def _load_interface() -> ModuleType:
-    import tradingagents.dataflows.interface as interface
+def _has(module: str, name: str) -> bool:
+    try:
+        return hasattr(import_module(module), name)
+    except ImportError:
+        return False
 
-    return interface
+
+def _is_an_older_release() -> bool:
+    """Up to 0.4 the vendor table sat in ``dataflows.interface``."""
+    try:
+        return find_spec("tradingagents.dataflows.interface") is not None
+    except ImportError:
+        return False
 
 
 def missing() -> str | None:
     """One actionable sentence when the framework cannot be used, else None."""
     try:
-        interface = _load_interface()
+        import_module("tradingagents")
     except ImportError:
         return (
             "TradingAgents is not installed. It is TauricResearch's framework and is "
             f"not on PyPI; install it with: {INSTALL_COMMAND}"
         )
-    if not hasattr(interface, "VENDOR_METHODS") or not hasattr(interface, "VENDOR_LIST"):
+    if _has("tradingagents.dataflows.router", "VENDOR_METHODS") and _has(
+        "tradingagents.dataflows.errors", "VendorUnavailableError"
+    ):
+        return None
+    if _is_an_older_release():
         return (
-            "The installed package named 'tradingagents' is a different project from "
-            "TauricResearch's framework (the PyPI name belongs to someone else). "
-            f"Remove it and install the framework with: {INSTALL_COMMAND}"
+            "The installed TradingAgents is too old for this release, which needs "
+            f"{FRAMEWORK_TAG}. Update it with: {INSTALL_COMMAND}"
         )
-    return None
+    return (
+        "The installed package named 'tradingagents' is a different project from "
+        "TauricResearch's framework (the PyPI name belongs to someone else). "
+        f"Remove it and install the framework with: {INSTALL_COMMAND}"
+    )
 
 
 def require() -> None:

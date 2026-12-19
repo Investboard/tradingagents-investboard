@@ -1,16 +1,17 @@
 from __future__ import annotations
 
-import logging
 from datetime import date, timedelta
 
 import httpx
 import pytest
+from tradingagents.dataflows.config import run_config
 from tradingagents.dataflows.errors import (
     NoMarketDataError,
     VendorNotConfiguredError,
-    VendorRateLimitError,
+    VendorUnavailableError,
 )
-from tradingagents.dataflows.interface import VENDOR_LIST, VENDOR_METHODS
+from tradingagents.dataflows.router import VENDOR_METHODS, route_to_vendor
+from tradingagents.default_config import DEFAULT_CONFIG
 
 from tradingagents_investboard import _session, vendor
 from tradingagents_investboard.auth import NOT_CONNECTED
@@ -118,8 +119,8 @@ def served(monkeypatch):
     _session._reset_client()
 
 
-def test_importing_the_module_registers_the_eight_methods_and_nothing_else():
-    assert "investboard" in VENDOR_LIST
+def test_importing_the_module_registers_the_six_methods_and_nothing_else():
+    """Investboard has no news and no insider read, so those stay the framework's."""
     registered = {m for m, impls in VENDOR_METHODS.items() if "investboard" in impls}
     assert registered == {
         "get_stock_data",
@@ -128,8 +129,6 @@ def test_importing_the_module_registers_the_eight_methods_and_nothing_else():
         "get_balance_sheet",
         "get_cashflow",
         "get_income_statement",
-        "get_news",
-        "get_insider_transactions",
     }
 
 
@@ -331,80 +330,11 @@ def test_statements_render_as_line_items_by_period(served):
     assert vendor.get_cashflow("SAP.DE", "annual", "2026-09-08").startswith("# Cash Flow data")
 
 
-def test_news_renders_the_framework_blocks_and_the_empty_sentence(served):
-    served(
-        lambda r: envelope(
-            {
-                "subject": {"ticker": "SAP.DE"},
-                "from": "2026-09-01",
-                "to": "2026-09-08",
-                "items": [
-                    {
-                        "published_at": "2026-09-02T08:00:00.000Z",
-                        "title": "Cloud beat",
-                        "publisher": "Reuters",
-                        "summary": "Strong quarter",
-                        "url": "https://r.example/a",
-                    }
-                ],
-            }
-        )
-    )
-    text = vendor.get_news("SAP.DE", "2026-09-01", "2026-09-08")
-    assert text == (
-        "## SAP.DE News, from 2026-09-01 to 2026-09-08:\n\n"
-        "### Cloud beat (source: Reuters)\nStrong quarter\nLink: https://r.example/a\n\n"
-    )
-    served(
-        lambda r: envelope(
-            {"subject": {"ticker": "SAP.DE"}, "from": "2026-09-01", "to": "2026-09-08", "items": []}
-        )
-    )
-    assert vendor.get_news("SAP.DE", "2026-09-01", "2026-09-08") == (
-        "No news found for SAP.DE between 2026-09-01 and 2026-09-08"
-    )
-
-
-def test_insider_transactions_render_as_csv_or_the_empty_sentence(served, monkeypatch):
-    monkeypatch.setattr(vendor, "_today", lambda: "2026-09-09")
-    calls = served(
-        lambda r: envelope(
-            {
-                "subject": {"ticker": "SAP.DE"},
-                "from": "2025-09-09",
-                "to": "2026-09-08",
-                "items": [
-                    {
-                        "date": "2026-09-02T00:00:00.000Z",
-                        "name": "A",
-                        "role": "CEO",
-                        "action": "buy",
-                        "transaction_type": "P-Purchase",
-                        "shares": 100,
-                        "price": 120.0,
-                    }
-                ],
-            }
-        )
-    )
-    text = vendor.get_insider_transactions("SAP.DE")
-    assert text.startswith("# Insider Transactions data for SAP.DE\n")
-    assert "date,name,role,action,transaction_type,shares,price" in text
-    assert "2026-09-02,A,CEO,buy,P-Purchase,100,120.0" in text
-    assert calls[0].url.params["from"] == "2025-09-09"
-    served(
-        lambda r: envelope({"subject": {"ticker": "SAP.DE"}, "from": "x", "to": "y", "items": []})
-    )
-    assert vendor.get_insider_transactions("SAP.DE") == (
-        "No insider transactions reported for symbol 'SAP.DE'"
-    )
-
-
 @pytest.mark.parametrize(
     "status,reason,expected",
     [
-        (429, "daily_read_cap_reached", VendorRateLimitError),
-        (503, "provider_unavailable", VendorRateLimitError),
+        (429, "daily_read_cap_reached", VendorUnavailableError),
+        (503, "provider_unavailable", VendorUnavailableError),
         (401, "unauthorized", VendorNotConfiguredError),
         (402, "access_paused", VendorNotConfiguredError),
         (403, "subject_out_of_scope", VendorNotConfiguredError),
@@ -414,7 +344,7 @@ def test_insider_transactions_render_as_csv_or_the_empty_sentence(served, monkey
 def test_refusals_map_to_the_framework_errors(served, status, reason, expected):
     served(lambda r: refusal(status, reason, "register it"))
     with pytest.raises(expected) as raised:
-        vendor.get_news("SAP.DE", "2026-09-01", "2026-09-08")
+        vendor.get_stock_data("SAP.DE", "2026-09-01", "2026-09-08")
     assert "the server refused the read" in str(raised.value)
     # The reason is the word the CLI turns into a next step, and it is not the
     # message: without it a cap and an outage are the same sentence to a user.
@@ -425,55 +355,48 @@ def test_refusals_map_to_the_framework_errors(served, status, reason, expected):
         assert "register it" in str(raised.value)
 
 
+@pytest.fixture
+def only_investboard():
+    """What `analyze` configures for prices, in the framework's own run config."""
+    with run_config({**DEFAULT_CONFIG, "data_vendors": {"core_stock_apis": "investboard"}}):
+        yield
+
+
+def test_a_run_reads_prices_from_investboard_through_the_frameworks_router(
+    served, only_investboard
+):
+    calls = served(lambda r: httpx.Response(200, text=OHLCV_CSV))
+
+    assert route_to_vendor("get_stock_data", "SAP.DE", "2026-09-01", "2026-09-03") == OHLCV_CSV
+    assert calls[0].url.path == "/api/v1/agent/data/ohlcv"
+
+
 @pytest.mark.parametrize(
     ("status", "reason"),
     [(429, "daily_read_cap_reached"), (503, "provider_unavailable")],
     ids=["a daily cap", "a provider outage"],
 )
-def test_a_rate_limit_is_logged_because_the_router_drops_its_message(
-    served, caplog, status, reason
+def test_a_cap_or_an_outage_reaches_the_agents_with_its_reason(
+    served, only_investboard, status, reason
 ):
-    """The translated sentence survives a chain the framework exhausts silently.
+    """The run goes on, and the agents read why the data is not there.
 
-    `route_to_vendor` records a `VendorNotConfiguredError` as its `first_error`
-    and raises it when no vendor could serve the call, but it does not record a
-    `VendorRateLimitError`: that one only moves it to the next vendor. Where
-    Investboard is the only vendor for the category, which is what the CLI
-    configures for prices, indicators and fundamentals, the chain is then
-    exhausted with nothing kept and the framework raises a bare
-    `RuntimeError("No available vendor for ...")`. The daily cap, the outage,
-    the reason and any wait the server named are all lost with it, so the
-    translated message is logged before the raise.
+    The router names the vendor as the problem rather than the instrument, and
+    quotes the last error, so a cap is never read as "no such stock".
     """
     served(lambda r: refusal(status, reason))
 
-    with caplog.at_level(logging.WARNING, logger="tradingagents_investboard._session"):
-        with pytest.raises(VendorRateLimitError):
-            vendor.get_stock_data("SAP.DE", "2026-09-01", "2026-09-08")
+    answer = route_to_vendor("get_stock_data", "SAP.DE", "2026-09-01", "2026-09-03")
 
-    warnings = [
-        record.getMessage() for record in caplog.records if record.levelno == logging.WARNING
-    ]
-    assert [line for line in warnings if reason in line and "Investboard" in line]
+    assert answer.startswith("DATA_UNAVAILABLE")
+    assert reason in answer
 
 
-def test_a_configuration_fault_is_not_logged_because_the_router_keeps_it(served, caplog):
-    """The negative control: only what the router drops is written to the log.
+def test_an_instrument_out_of_scope_ends_the_read_with_the_next_step(served, only_investboard):
+    served(lambda r: refusal(403, "subject_out_of_scope", "register it"))
 
-    A `VendorNotConfiguredError` becomes the router's `first_error` and is
-    raised once the chain is exhausted, so the CLI prints the server's own
-    sentence. Logging that one too would put every refusal in the log twice and
-    make the rate-limit line worth less for being ordinary.
-    """
-    served(lambda r: refusal(402, "access_paused"))
-
-    with caplog.at_level(logging.WARNING, logger="tradingagents_investboard._session"):
-        with pytest.raises(VendorNotConfiguredError):
-            vendor.get_stock_data("SAP.DE", "2026-09-01", "2026-09-08")
-
-    assert not [
-        record for record in caplog.records if record.name == "tradingagents_investboard._session"
-    ]
+    with pytest.raises(VendorNotConfiguredError, match="register it"):
+        route_to_vendor("get_stock_data", "NVDA", "2026-09-01", "2026-09-03")
 
 
 def test_the_day_the_server_has_not_served_yet_is_not_called_a_market_closure(served):
@@ -774,13 +697,11 @@ def test_a_body_that_is_not_the_csv_never_reaches_the_agents(served):
 
 
 def test_the_client_is_rebuilt_when_the_token_has_been_refreshed(served, monkeypatch):
-    calls = served(
-        lambda r: envelope({"subject": {"ticker": "SAP.DE"}, "from": "x", "to": "y", "items": []})
-    )
+    calls = served(lambda r: httpx.Response(200, text=OHLCV_CSV))
     issued = iter(["first", "second"])
     monkeypatch.setattr(_session, "access_token", lambda *a, **k: next(issued, "second"))
-    vendor.get_news("SAP.DE", "2026-09-01", "2026-09-08")
-    vendor.get_news("SAP.DE", "2026-09-01", "2026-09-08")
+    vendor.get_stock_data("SAP.DE", "2026-09-01", "2026-09-08")
+    vendor.get_stock_data("SAP.DE", "2026-09-01", "2026-09-08")
     assert [call.headers["authorization"] for call in calls] == ["Bearer first", "Bearer second"]
 
 
@@ -790,33 +711,29 @@ def test_the_token_is_read_under_the_lock_that_guards_the_client(served, monkeyp
     # carries a dead bearer and the run silently changes vendor. Reading it
     # under the lock also means one refresh exchange rather than one a thread.
     held: list[bool] = []
-    served(
-        lambda r: envelope({"subject": {"ticker": "SAP.DE"}, "from": "x", "to": "y", "items": []})
-    )
+    served(lambda r: httpx.Response(200, text=OHLCV_CSV))
 
     def token(*args, **kwargs):
         held.append(_session._client_lock.locked())
         return "tok"
 
     monkeypatch.setattr(_session, "access_token", token)
-    vendor.get_news("SAP.DE", "2026-09-01", "2026-09-08")
+    vendor.get_stock_data("SAP.DE", "2026-09-01", "2026-09-08")
     assert held == [True]
 
 
 def test_a_superseded_client_is_closed_once_nothing_can_still_be_serving_it(served, monkeypatch):
-    served(
-        lambda r: envelope({"subject": {"ticker": "SAP.DE"}, "from": "x", "to": "y", "items": []})
-    )
+    served(lambda r: httpx.Response(200, text=OHLCV_CSV))
     issued = iter(["first", "second", "third"])
     monkeypatch.setattr(_session, "access_token", lambda *a, **k: next(issued, "third"))
-    vendor.get_news("SAP.DE", "2026-09-01", "2026-09-08")
+    vendor.get_stock_data("SAP.DE", "2026-09-01", "2026-09-08")
     first = _session._client_instance
-    vendor.get_news("SAP.DE", "2026-09-01", "2026-09-08")
+    vendor.get_stock_data("SAP.DE", "2026-09-01", "2026-09-08")
     second = _session._client_instance
     # Still open: another thread may have taken it before the rotation and be
     # mid-request on it.
     assert second is not first and not first.is_closed
-    vendor.get_news("SAP.DE", "2026-09-01", "2026-09-08")
+    vendor.get_stock_data("SAP.DE", "2026-09-01", "2026-09-08")
     assert first.is_closed and not second.is_closed
     _session._reset_client()
     assert second.is_closed
@@ -828,13 +745,11 @@ def test_a_client_closed_under_an_in_flight_read_is_a_send_it_again(served):
     # under its caller, and httpx answers the next send on it with a
     # RuntimeError that says nothing about the read. Passed through unchanged
     # it surfaces as an unexplained crash rather than the retry it is.
-    served(
-        lambda r: envelope({"subject": {"ticker": "SAP.DE"}, "from": "x", "to": "y", "items": []})
-    )
-    vendor.get_news("SAP.DE", "2026-09-01", "2026-09-08")
+    served(lambda r: httpx.Response(200, text=OHLCV_CSV))
+    vendor.get_stock_data("SAP.DE", "2026-09-01", "2026-09-08")
     _session._client_instance.close()
-    with pytest.raises(VendorRateLimitError) as raised:
-        vendor.get_news("SAP.DE", "2026-09-01", "2026-09-08")
+    with pytest.raises(VendorUnavailableError) as raised:
+        vendor.get_stock_data("SAP.DE", "2026-09-01", "2026-09-08")
     assert "send the read again" in str(raised.value)
 
 
@@ -846,7 +761,7 @@ def test_a_refusal_without_details_still_names_the_reason(served):
         )
     )
     with pytest.raises(VendorNotConfiguredError) as raised:
-        vendor.get_news("SAP.DE", "2026-09-01", "2026-09-08")
+        vendor.get_stock_data("SAP.DE", "2026-09-01", "2026-09-08")
     assert "access_paused" in str(raised.value)
     assert "Access is paused" in str(raised.value)
 
@@ -858,13 +773,13 @@ def test_an_unreachable_server_and_a_missing_connection_map_to_the_framework_err
         raise httpx.ConnectError("no route", request=request)
 
     served(unreachable)
-    with pytest.raises(VendorRateLimitError):
-        vendor.get_news("SAP.DE", "2026-09-01", "2026-09-08")
+    with pytest.raises(VendorUnavailableError):
+        vendor.get_stock_data("SAP.DE", "2026-09-01", "2026-09-08")
 
     def not_connected(*args, **kwargs):
         raise RuntimeError(NOT_CONNECTED)
 
     monkeypatch.setattr(_session, "access_token", not_connected)
     with pytest.raises(VendorNotConfiguredError) as raised:
-        vendor.get_news("SAP.DE", "2026-09-01", "2026-09-08")
+        vendor.get_stock_data("SAP.DE", "2026-09-01", "2026-09-08")
     assert "tradingagents-investboard connect" in str(raised.value)

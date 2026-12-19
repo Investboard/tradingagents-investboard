@@ -1,5 +1,3 @@
-import sys
-
 import pytest
 from typer.testing import CliRunner
 
@@ -120,11 +118,12 @@ def test_analyze_points_the_core_categories_at_investboard_without_touching_the_
     assert vendors["core_stock_apis"] == "investboard"
     assert vendors["technical_indicators"] == "investboard"
     assert vendors["fundamental_data"] == "investboard"
-    # get_global_news is not ours, and a category of "investboard" alone would
-    # raise for it, so the chain names yfinance behind us.
-    assert vendors["news_data"] == "investboard,yfinance"
+    # Investboard has no news read, so news stays where the framework has it.
+    assert vendors["news_data"] == before["news_data"]
     assert DEFAULT_CONFIG["data_vendors"] == before
-    assert "investboard" in sys.modules.get("tradingagents.dataflows.interface").VENDOR_LIST
+    from tradingagents.dataflows.router import VENDOR_METHODS
+
+    assert "investboard" in VENDOR_METHODS["get_stock_data"]
 
 
 def test_analyze_keeps_the_framework_vendors_on_request(connected, monkeypatch):
@@ -237,8 +236,7 @@ def test_analyze_stops_before_any_model_runs_when_the_framework_is_missing(conne
 
 
 def test_the_run_stays_on_the_machine(connected, monkeypatch):
-    """The research permission covers reads and registration, nothing that sends
-    a result back, so `analyze` ends with the rating and makes no request."""
+    """`analyze` ends with the rating and sends nothing back."""
 
     class FakeGraph:
         def __init__(self, debug=False, config=None):

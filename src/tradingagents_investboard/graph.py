@@ -15,7 +15,9 @@ class InvestboardTradingAgentsGraph(TradingAgentsGraph):
     Nothing about the run is sent to Investboard.
     """
 
-    def resolve_instrument_context(self, ticker: str, asset_type: str = "stock") -> str:
+    def resolve_instrument_context(
+        self, ticker: str, asset_type: str = "stock", trade_date: str | None = None
+    ) -> str:
         """The framework's paragraph, then the owner's policy and position.
 
         The framework calls this once at the start of a run and threads the
@@ -32,7 +34,7 @@ class InvestboardTradingAgentsGraph(TradingAgentsGraph):
         dropping the owner's mandate out of every agent's context without saying
         so.
         """
-        base = super().resolve_instrument_context(ticker, asset_type)
+        base = super().resolve_instrument_context(ticker, asset_type, trade_date)
         client = InvestboardClient(base_url(), access_token())
         try:
             return base + context.instrument_context_blocks(client, ticker)

@@ -5,9 +5,10 @@ answers 401, and the SDK does the rest: it discovers the authorization server
 from Investboard's published metadata, registers this CLI as a public PKCE
 client, opens the browser for consent and stores the tokens here.
 
-The sign-in asks for one permission, ``investboard:research``: market data, the
-owner's mandate, their position in an instrument, and registering an instrument
-for research. It is never asked for more.
+The sign-in asks for ``investboard:use``, the one permission every AI agent asks
+for, so the person sees the Allow they already know. This package uses it for
+market data, the owner's mandate, their position in an instrument, and
+registering an instrument for research, and for nothing else.
 
 No command opens an MCP session. Investboard's MCP server answers an
 ``initialize`` without a token, so a session is no reason for the SDK to sign
@@ -48,8 +49,8 @@ from mcp.shared.auth import OAuthClientInformationFull, OAuthClientMetadata, OAu
 
 DEFAULT_BASE_URL = "https://app.investboard.de"
 # The whole sign-in request: who the person is, staying signed in, and the one
-# permission for research. Nothing else is ever asked for.
-RESEARCH_SIGN_IN_SCOPE = "openid offline_access investboard:research"
+# permission. Nothing else is ever asked for.
+SIGN_IN_SCOPE = "openid offline_access investboard:use"
 # The read `connect` signs in with: it needs a connection, changes nothing and
 # is not counted against the daily read cap.
 CONNECT_PATH = "/api/v1/agent/context/policy"
@@ -123,12 +124,11 @@ class _NewConnection(FileTokenStorage):
     """The token file as ``connect`` sees it: no token is stored yet.
 
     ``connect`` is what a person runs to be asked again, so a token already on
-    disk must not answer for them: one from before the research permission
-    would be accepted at ``CONNECT_PATH`` and leave every data read refused.
-    The stored pair stays in the file until a new one replaces it, so a sign-in
-    that is given up leaves the earlier connection as it was. The client
-    registration is kept, because a new one would be a second connection in
-    Investboard.
+    disk must not answer for them: an older one would be accepted at
+    ``CONNECT_PATH`` and could still leave every data read refused. The stored
+    pair stays in the file until a new one replaces it, so a sign-in that is
+    given up leaves the earlier connection as it was. The client registration
+    is kept, because a new one would be a second connection in Investboard.
     """
 
     def __init__(self, path: Path | None = None):
@@ -141,19 +141,6 @@ class _NewConnection(FileTokenStorage):
     async def set_tokens(self, tokens: OAuthToken) -> None:
         self.received = tokens
         self.store_tokens(tokens)
-
-
-class _ResearchClientMetadata(OAuthClientMetadata):
-    """Client metadata whose scope is the research request, whatever is assigned.
-
-    The SDK replaces ``scope`` during the flow with the scopes the server
-    advertises. Investboard advertises the permission an ordinary AI agent asks
-    for, which covers the holdings, imports and checks: a research tool must not
-    end up asking for that.
-    """
-
-    def __setattr__(self, name: str, value: Any) -> None:
-        super().__setattr__(name, RESEARCH_SIGN_IN_SCOPE if name == "scope" else value)
 
 
 def parse_callback_query(raw_query: str) -> dict[str, str | None]:
@@ -271,14 +258,14 @@ def _provider(storage: TokenStorage) -> OAuthClientProvider:
         # The protected resource the token is issued for. The REST addresses
         # accept it, and the metadata is published for this address.
         server_url=f"{base_url()}/mcp",
-        client_metadata=_ResearchClientMetadata.model_validate(
+        client_metadata=OAuthClientMetadata.model_validate(
             {
                 "client_name": "TradingAgents connect",
                 "redirect_uris": [f"http://127.0.0.1:{CALLBACK_PORT}/callback"],
                 "grant_types": ["authorization_code", "refresh_token"],
                 "response_types": ["code"],
                 "token_endpoint_auth_method": "none",
-                "scope": RESEARCH_SIGN_IN_SCOPE,
+                "scope": SIGN_IN_SCOPE,
             }
         ),
         storage=storage,
