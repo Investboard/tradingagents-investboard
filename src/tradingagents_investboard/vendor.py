@@ -1,7 +1,7 @@
 """The framework's core data methods against the Investboard agent-data reads.
 
 Importing this module registers ``investboard`` in the framework's vendor
-registry; ``cli.analyze`` imports it for that side effect and points the four
+registry; ``cli.analyze`` imports it for that side effect and points the three
 core categories at it. Each method returns the same text shape the framework's
 yfinance vendor returns for it, so the agents read one format whichever vendor
 served them.
@@ -9,10 +9,9 @@ served them.
 Indicators are computed locally with ``stockstats`` from Investboard OHLCV,
 mirroring the framework's yfinance path, so no indicator endpoint exists.
 
-Only what the app already serves comes from here: sentiment, macro and
-prediction markets stay on the framework's own vendors, and ``get_global_news``
-is not registered, so a ``news_data`` chain of ``investboard,yfinance`` serves
-company news from Investboard and global news from yfinance.
+Only what the app serves comes from here. News, insider transactions, sentiment,
+macro and prediction markets stay on the framework's own vendors: Investboard
+has no news or insider read.
 
 The HTTP client, the token it carries and the translation of a refusal into the
 framework's errors live in ``_session``; what follows is rendering.
@@ -20,15 +19,14 @@ framework's errors live in ``_session``; what follows is rendering.
 
 from __future__ import annotations
 
-import csv
 import io
-from datetime import date, datetime, timedelta, timezone
+from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
 import pandas as pd
 from stockstats import wrap
 from tradingagents.dataflows.errors import NoMarketDataError
-from tradingagents.dataflows.interface import VENDOR_LIST, VENDOR_METHODS
+from tradingagents.dataflows.router import VENDOR_METHODS
 
 from ._session import _call
 
@@ -45,12 +43,8 @@ except ImportError:  # pragma: no cover - a 0.6.x the pin permits but that lacks
 VENDOR_NAME = "investboard"
 
 
-def _today() -> str:
-    return datetime.now(timezone.utc).date().isoformat()
-
-
 def _retrieved_on() -> str:
-    return datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+    return datetime.now(UTC).strftime("%Y-%m-%d %H:%M:%S")
 
 
 # --- OHLCV ---------------------------------------------------------------
@@ -544,54 +538,6 @@ def get_income_statement(ticker: str, freq: str = "quarterly", curr_date: str | 
     return _statement(ticker, "income", freq, curr_date)
 
 
-# --- News and insider transactions ----------------------------------------
-
-
-def get_news(ticker: str, start_date: str, end_date: str) -> str:
-    data = _call(ticker, lambda c: c.get_news(ticker, start_date, end_date))
-    items = data.get("items") or []
-    if not items:
-        return f"No news found for {ticker} between {start_date} and {end_date}"
-    out = [f"## {ticker} News, from {start_date} to {end_date}:", ""]
-    for item in items:
-        out.append(f"### {item['title']} (source: {item.get('publisher') or 'Unknown'})")
-        if item.get("summary"):
-            out.append(item["summary"])
-        if item.get("url"):
-            out.append(f"Link: {item['url']}")
-        out.append("")
-    return "\n".join(out) + "\n"
-
-
-_INSIDER_COLUMNS = ("date", "name", "role", "action", "transaction_type", "shares", "price")
-
-
-def get_insider_transactions(ticker: str) -> str:
-    end = _today()
-    start = (date.fromisoformat(end) - timedelta(days=365)).isoformat()
-    data = _call(ticker, lambda c: c.get_insider(ticker, start, end))
-    items = data.get("items") or []
-    if not items:
-        return f"No insider transactions reported for symbol '{ticker}'"
-    buffer = io.StringIO()
-    writer = csv.writer(buffer, lineterminator="\n")
-    writer.writerow(_INSIDER_COLUMNS)
-    for item in items:
-        writer.writerow(
-            [
-                str(item.get("date", ""))[:10],
-                *(
-                    item.get(column) if item.get(column) is not None else ""
-                    for column in _INSIDER_COLUMNS[1:]
-                ),
-            ]
-        )
-    return (
-        f"# Insider Transactions data for {ticker}\n"
-        f"# Data retrieved on: {_retrieved_on()}\n\n{buffer.getvalue()}"
-    )
-
-
 # --- Registration -----------------------------------------------------------
 
 _METHODS: dict[str, Any] = {
@@ -601,11 +547,7 @@ _METHODS: dict[str, Any] = {
     "get_balance_sheet": get_balance_sheet,
     "get_cashflow": get_cashflow,
     "get_income_statement": get_income_statement,
-    "get_news": get_news,
-    "get_insider_transactions": get_insider_transactions,
 }
 
 for _method, _impl in _METHODS.items():
     VENDOR_METHODS.setdefault(_method, {})[VENDOR_NAME] = _impl
-if VENDOR_NAME not in VENDOR_LIST:
-    VENDOR_LIST.append(VENDOR_NAME)

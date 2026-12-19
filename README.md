@@ -4,19 +4,20 @@ Connect a locally run [TradingAgents](https://github.com/TauricResearch/TradingA
 your [Investboard](https://app.investboard.de) account.
 
 TradingAgents is a multi-agent research framework that you run on your own machine, on your own LLM
-keys. This package wraps it so that when a run finishes, the completed analysis is posted to your
-Investboard account, where it is stored next to your portfolio and checked against your mandate.
+keys. This package lets it research with what Investboard knows: market data for the instrument, your
+mandate, and the position you already hold.
 
-The analysis itself stays the framework's. This package adds three things to it: your own data
-behind the framework's core data reads, your policy and your position in every agent's context, and
-one HTTP post at the end of the run.
+The analysis itself stays the framework's, and its result is not sent to Investboard. This package adds
+two things to it: your own data behind the framework's core data reads, and your policy and your
+position in every agent's context.
 
 ## Requirements
 
-- Python 3.10 or newer. Check with `python3 --version`; on macOS, `brew install python@3.12` if
+- Python 3.11 or newer. Check with `python3 --version`; on macOS, `brew install python@3.13` if
   the system Python is older
 - Your own LLM provider key, the same one TradingAgents already needs
-- TradingAgents v0.4.0, the release this package is tested against
+- TradingAgents v0.7.1, the release this package is tested against. Versions up to 0.5.1 are too old
+  for it, and TradingAgents 1.0 is no longer a Python package, so it cannot use this one
 - An Investboard account
 
 ## Install
@@ -25,7 +26,7 @@ You need TradingAgents itself first. It is TauricResearch's framework and is not
 project called `tradingagents` is an unrelated one), so it installs from GitHub:
 
 ```bash
-pip install git+https://github.com/TauricResearch/TradingAgents.git@v0.4.0
+pip install git+https://github.com/TauricResearch/TradingAgents.git@v0.7.1
 ```
 
 If you already run TradingAgents from a clone, you have it. Then:
@@ -40,8 +41,8 @@ Or, from source:
 pip install git+https://github.com/Investboard/tradingagents-investboard.git
 ```
 
-`connect` and `status` work without the framework; `analyze` and `replay` check for it before they
-start and tell you what to run if it is missing.
+`connect` works without the framework; `analyze` checks for it before it starts and tells you what to
+run if it is missing or too old.
 
 ## Connect
 
@@ -49,15 +50,22 @@ start and tell you what to run if it is missing.
 tradingagents-investboard connect
 ```
 
-This prints the authorization URL and opens it in your browser, you sign in to Investboard and
-approve access. On a machine with no browser, copy the printed URL. Tokens are written to
+This prints the authorization URL and opens it in your browser, you sign in to Investboard and press
+Allow once. On a machine with no browser, copy the printed URL. Tokens are written to
 `~/.tradingagents/investboard/tokens.json` with owner-only permissions.
+
+It is the same Allow that every AI agent gets from Investboard, and it covers more than this package
+uses: with it, an agent can also read your whole portfolio and prepare an import, which you then
+approve in Investboard. This package only reads market data, your mandate and your position in the
+instrument you research, and registers an instrument when you ask for it with `--register`. Keep the
+token file to yourself, because it carries the whole Allow. You can end the connection in Investboard
+at any time.
 
 You connect once per machine. An access token lives a day; when it has run out, the next command
 spends the stored refresh token at Investboard's token endpoint and writes the new pair back to the
 same file. The refresh token is long-lived, so no later run needs a browser.
 
-## Analyse
+## Analyze
 
 ```bash
 tradingagents-investboard analyze SAP.DE
@@ -67,19 +75,9 @@ tradingagents-investboard analyze NVDA --register           # research one you d
 tradingagents-investboard analyze SAP.DE --vendor default   # the framework's own data vendors
 ```
 
-The run prints the agent rating and then confirms what Investboard stored, including the mandate
-check verdict.
-
-Two more commands:
-
-```bash
-tradingagents-investboard status SAP.DE   # the runs Investboard holds for one instrument
-tradingagents-investboard replay          # post runs that could not reach Investboard
-```
-
-If a post fails, the run is not lost. The payload is written to
-`~/.tradingagents/investboard/outbox/` and `replay` sends it later. Posts are idempotent, so
-replaying a run that already arrived does not duplicate it.
+The run prints the agent rating. The full result is the framework's own log on your machine: one JSON
+file per ticker and analysis date, under the framework's results directory (by default
+`~/.tradingagents/logs/<ticker>/TradingAgentsStrategy_logs/`).
 
 ## Data
 
@@ -91,8 +89,6 @@ Investboard account instead of by its own vendors:
   which is why there is no separate indicator read
 - company fundamentals: profile, trailing-twelve-month ratios and key metrics
 - income statement, balance sheet and cash flow, annual or quarterly
-- company news over a date window
-- insider transactions over a date window
 
 The reads are scoped to instruments you already hold, watch, or registered. Anything else is
 refused, and the refusal names registration as the remedy. To research an instrument outside that
@@ -102,28 +98,29 @@ scope, register it first:
 tradingagents-investboard analyze NVDA --register
 ```
 
+Researching an instrument you do not hold is part of Investboard Premium. On the free plan, the reads
+cover your own holdings.
+
 Registration is idempotent: a second one reports the instrument as already registered. Investboard
 allows twenty registrations and 2,000 data reads per UTC day.
 
 Nothing dated after the analysis date is served where the read carries a date: the price history,
-the news window, the dated fundamentals rows and the statement periods all stop there, so a run
-dated in the past does not read a later filing, a later session or later news. Two exceptions are
-named rather than hidden. The company profile and the trailing-twelve-month ratios carry no date
-of their own, so they are current values, and each line says so where it is served for a past
-date. Insider transactions are the one read the framework asks for with no date at all, so they
-cover the twelve months up to today rather than up to the analysis date.
+the dated fundamentals rows and the statement periods all stop there, so a run dated in the past
+does not read a later filing or a later session. One exception is named rather than hidden: the
+company profile and the trailing-twelve-month ratios carry no date of their own, so they are current
+values, and each line says so where it is served for a past date.
 
 What Investboard does not serve, and what serves it instead:
 
-- global news comes from the framework's own vendor, which is why the `news_data` category is the
-  chain `investboard,yfinance` rather than `investboard` alone
+- company news, global news and insider transactions come from the framework's own vendor, which is
+  Yahoo Finance unless you configure another
 - macroeconomic data (FRED) and prediction markets (Polymarket) stay on the framework's vendors,
   untouched by this package
 - the retail-sentiment blocks (StockTwits, Reddit) are fetched by the framework itself, not through
   a vendor at all
 - three framework calls bypass vendor routing and read yfinance directly: its verified market
-  snapshot, the instrument identity lookup, and the realised returns its reflection layer reads
-  after the fact
+  snapshot, the instrument identity lookup, and the realized returns it scores past
+  decisions with
 
 `--vendor default` leaves every category on the framework's own vendors, which is the way to
 compare a run against the framework's unmodified data. The scope rule still applies to it: the
@@ -142,8 +139,29 @@ and the run continues.
 **`Error: Not connected. Run: tradingagents-investboard connect`**
 
 The machine has no usable token: it was never connected, the token file was removed, or the stored
-refresh token no longer works (you revoked the connection, or the account changed). Run `connect`
-again. `analyze` asks for the token before it starts the analysis, so this never costs you a run.
+refresh token no longer works. Run `connect` again. `analyze` asks for the token before it starts the
+analysis, so this never costs you a run.
+
+**`Investboard does not accept this connection`**
+
+Most often you revoked its access in Investboard. A new sign-in is refused too until you allow it
+again: open Your AI agents in Investboard, choose "Allow access again" for TradingAgents connect, and
+run the command again. If you did not revoke it, run `connect`.
+
+**`Your Investboard account has reached its AI agent connection limit`**
+
+The free plan connects one AI agent. End the other connection in Your AI agents, or use Premium, which
+has no limit, then run `connect` again.
+
+**`This connection does not cover market data and your position`**
+
+The connection is an older one. Run `connect` once and press Allow.
+
+**`Portfolio sharing is off for this connection`**
+
+You turned portfolio sharing off for this connection in Investboard, so your position is not read.
+The run stops before the first agent, so it costs you no model time. Turn sharing on again in
+Investboard to run the analysis.
 
 **`Error: Investboard could not be reached while refreshing the connection`**
 
@@ -154,43 +172,24 @@ intact and `connect` is not the remedy. Run the command again in a moment.
 
 The instrument is not one you hold, not on a watchlist and not registered, so Investboard serves
 neither data nor a position for it. The position block is read before the first agent runs, so this
-costs you no model time. Either add the instrument to a watchlist in Investboard, or run `analyze`
-again with `--register`.
+costs you no model time. With Premium, either add the instrument to a watchlist in Investboard, or
+run `analyze` again with `--register`.
 
-**`Error: No available vendor for 'get_stock_data'`**
+**The reports say that data was unavailable (`DATA_UNAVAILABLE`)**
 
-The method named varies (`get_indicators`, `get_fundamentals`), the cause does not: Investboard
-refused a data read with a daily cap (429) or a provider outage (503), and it is the only vendor
-configured for prices, indicators and fundamentals. The framework reads both refusals as "try the
-next vendor", so where there is no next vendor it ends the chain on that sentence, which names
-neither. The `WARNING` line logged just above it does. `daily_read_cap_reached` is your own reads
-for this UTC day, spent, and it carries `retry_after_seconds`, the wait in whole seconds.
-`provider_unavailable` is the market-data provider behind Investboard, and waiting is the remedy
-there too. Run the analysis again after the wait, or run it now with `--vendor default`, which
-takes prices, indicators and fundamentals from the framework's own vendors and asks Investboard
-only for the policy and position blocks. The position block is read under the same cap, so a cap
-fully spent is a wait either way.
+Investboard refused a data read with a daily cap (429) or could not answer it (500 and above, such as a
+provider outage), and it is the only vendor configured for prices, indicators and fundamentals. TradingAgents then tells the agents that
+the data could not be fetched and finishes the run without it. The warning it logs names the reason.
+`daily_read_cap_reached` is your own reads for this UTC day, spent, and it carries
+`retry_after_seconds`, the wait in whole seconds. `provider_unavailable` is the market-data provider
+behind Investboard, and waiting is the remedy there too. Run the analysis again after the wait, or
+run it now with `--vendor default`, which takes prices, indicators and fundamentals from the
+framework's own vendors and asks Investboard only for the policy and position blocks. The position
+block is read under the same cap, so a cap fully spent is a wait either way.
 
-**A run finished but the post did not**
+**`The installed TradingAgents is too old for this release`**
 
-The payload is in `~/.tradingagents/investboard/outbox/`, one JSON file per run, and nothing has
-been lost. Run `tradingagents-investboard replay`. It reports what it sent, what Investboard
-refused, and what is still queued, and it exits 1 if anything did not go through. A network outage
-leaves every file in place, so simply run it again when the connection is back.
-
-**A queued entry**
-
-A refusal about your account rather than the run stays in the queue: a lapsed connection, a paused
-subscription, a daily cap already reached. `replay` stops at that entry and leaves it, and every
-entry behind it, exactly where it is. Nothing to rename: clear the cause, then run `replay` again.
-
-**A rejected entry**
-
-A refusal Investboard will repeat for the run itself is set aside rather than retried: a payload it
-cannot parse, a ticker it cannot resolve, a run over the size limit. `replay` renames those to
-`<run id>.json.rejected` and moves on, so one bad entry cannot block the queue. Nothing is deleted.
-Delete the file when you no longer want the run, or drop the `.rejected` suffix to put it back in
-the queue.
+Run the install command the message names.
 
 ## Use it from Python
 
@@ -201,12 +200,11 @@ from tradingagents_investboard.graph import InvestboardTradingAgentsGraph
 
 graph = InvestboardTradingAgentsGraph(debug=False, config=DEFAULT_CONFIG.copy())
 final_state, signal = graph.propagate("SAP.DE", "2026-09-08")
-print(signal, final_state["investboard"])
+print(signal)
 ```
 
-`InvestboardTradingAgentsGraph` is a subclass of `TradingAgentsGraph` with the same behaviour, plus
-the post and the two context blocks. The result of the post is available under
-`final_state["investboard"]`.
+`InvestboardTradingAgentsGraph` is a subclass of `TradingAgentsGraph` with the same behavior, plus
+the two context blocks.
 
 That run reads the framework's own data vendors, because nothing pointed them elsewhere. To read
 Investboard data as `analyze` does, import the vendor module, which registers it, and name it in a
@@ -223,7 +221,6 @@ config["data_vendors"].update(
         "core_stock_apis": "investboard",
         "technical_indicators": "investboard",
         "fundamental_data": "investboard",
-        "news_data": "investboard,yfinance",
     }
 )
 graph = InvestboardTradingAgentsGraph(debug=False, config=config)
@@ -231,35 +228,34 @@ graph = InvestboardTradingAgentsGraph(debug=False, config=config)
 
 ## What Investboard receives
 
-One record per completed run:
+Only what it needs to answer: the ticker you research, the date window and, for a statement, the
+period. `--register` also adds that ticker to the instruments you may research.
 
-- the ticker, the analysis date and when the run started and finished
-- the final decision: rating, executive summary, investment thesis, price target, time horizon
-- the trader proposal, when the run produced one: action, reasoning, entry price, stop loss, sizing
-- the four analyst reports: market, sentiment, news, fundamentals
-- the bull and bear debate and the research manager's call
-- the risk debate and the portfolio manager's decision
-- which models you used, and how many debate rounds you allowed
+## What is never sent to Investboard
 
-A decision the parser cannot read is sent with the rating `REVIEW` and the raw text as its summary.
-It is never coerced into a tradeable rating.
-
-## What never leaves your machine
-
-- your LLM provider keys, which this package never reads and never transmits
+- the result of a run: the rating, the reports and the debates
+- your LLM provider keys, which this package never reads
 - the agent prompts and the framework's internal reasoning traffic
-- the market data the framework pulls while it works
-
-Only the finished run described above is posted, and only to your own Investboard account. The
-data reads go the other way: they ask Investboard for one instrument by ticker, with the date
-window and, for a statement, the period, and the answer comes back to your machine.
+- the market data the framework pulls from its own vendors while it works
 
 ## Configuration
 
 | Variable | Default | Purpose |
 | --- | --- | --- |
 | `INVESTBOARD_BASE_URL` | `https://app.investboard.de` | Point the client at another environment |
-| `TRADINGAGENTS_INVESTBOARD_HOME` | `~/.tradingagents/investboard` | Where tokens and the outbox live |
+| `TRADINGAGENTS_INVESTBOARD_HOME` | `~/.tradingagents/investboard` | Where the tokens live |
+
+## Changed in 0.4.0
+
+- `connect` works again. Investboard now answers an agent's first request without asking for a
+  sign-in, which left 0.3.0 without a token. `connect` opens the browser itself and asks for the same
+  Allow that every AI agent gets.
+- It runs on TradingAgents 0.7.1 and needs Python 3.11 or newer.
+- Company news and insider transactions come from the framework's own vendor, because Investboard no
+  longer offers them.
+- Runs are no longer sent to Investboard, so `status` and `replay` are gone. A run that 0.3.0 left in
+  `~/.tradingagents/investboard/outbox/` stays there as a JSON file; delete it when you no longer
+  want it.
 
 ## Upstream
 
@@ -268,7 +264,7 @@ for it to work. A thin optional shim that registers it automatically when the pa
 proposed upstream as [TauricResearch/TradingAgents#1365](https://github.com/TauricResearch/TradingAgents/pull/1365).
 Whether or not it merges, `analyze` works as described above.
 
-## Licence
+## License
 
 Apache 2.0, see [LICENSE](LICENSE). TradingAgents is Apache 2.0 and belongs to
 [Tauric Research](https://github.com/TauricResearch).
