@@ -345,7 +345,8 @@ def test_refusals_map_to_the_framework_errors(served, status, reason, expected):
     served(lambda r: refusal(status, reason, "register it"))
     with pytest.raises(expected) as raised:
         vendor.get_stock_data("SAP.DE", "2026-09-01", "2026-09-08")
-    assert "the server refused the read" in str(raised.value)
+    words = "Allow access again" if status == 401 else "the server refused the read"
+    assert words in str(raised.value)
     # The reason is the word the CLI turns into a next step, and it is not the
     # message: without it a cap and an outage are the same sentence to a user.
     # Once, though: `_unwrap` already folds `details` into the message, so a
@@ -390,6 +391,16 @@ def test_a_cap_or_an_outage_reaches_the_agents_with_its_reason(
 
     assert answer.startswith("DATA_UNAVAILABLE")
     assert reason in answer
+
+
+@pytest.mark.parametrize("status", [500, 502, 504])
+def test_a_fault_on_the_server_does_not_end_a_run(served, only_investboard, status):
+    """A gateway answers in HTML, and the run has model time behind it by then."""
+    served(lambda r: httpx.Response(status, text="<html>Bad gateway</html>"))
+
+    answer = route_to_vendor("get_stock_data", "SAP.DE", "2026-09-01", "2026-09-03")
+
+    assert answer.startswith("DATA_UNAVAILABLE")
 
 
 def test_an_instrument_out_of_scope_ends_the_read_with_the_next_step(served, only_investboard):

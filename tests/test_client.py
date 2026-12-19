@@ -62,6 +62,14 @@ def test_a_connection_that_lacks_the_permission_is_told_to_connect_again():
     assert "Run: tradingagents-investboard connect" in excinfo.value.message
 
 
+def test_a_connection_investboard_no_longer_accepts_names_both_ways_back():
+    """Once access is revoked there, a new sign-in alone is refused as well."""
+    with pytest.raises(InvestboardApiError) as excinfo:
+        refusing(401, "unauthorized", "Authentication required").get_policy()
+    assert "Allow access again" in excinfo.value.message
+    assert "run: tradingagents-investboard connect" in excinfo.value.message
+
+
 def test_the_ohlcv_read_returns_the_csv_text_and_a_refusal_still_reads_the_envelope():
     def handler(request: httpx.Request) -> httpx.Response:
         assert request.url.path == "/api/v1/agent/data/ohlcv"

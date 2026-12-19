@@ -34,9 +34,15 @@ def _has(module: str, name: str) -> bool:
 
 
 def _is_an_older_release() -> bool:
-    """Up to 0.4 the vendor table sat in ``dataflows.interface``."""
+    """Up to 0.5.0 the vendor table sat in ``dataflows.interface``.
+
+    0.5.1 already has the router, but not the error this package answers with.
+    """
     try:
-        return find_spec("tradingagents.dataflows.interface") is not None
+        return any(
+            find_spec(f"tradingagents.dataflows.{name}") is not None
+            for name in ("interface", "router")
+        )
     except ImportError:
         return False
 

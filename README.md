@@ -16,7 +16,7 @@ position in every agent's context.
 - Python 3.11 or newer. Check with `python3 --version`; on macOS, `brew install python@3.13` if
   the system Python is older
 - Your own LLM provider key, the same one TradingAgents already needs
-- TradingAgents v0.7.1, the release this package is tested against. Versions up to 0.4 are too old
+- TradingAgents v0.7.1, the release this package is tested against. Versions up to 0.5.1 are too old
   for it, and TradingAgents 1.0 is no longer a Python package, so it cannot use this one
 - An Investboard account
 
@@ -139,8 +139,19 @@ and the run continues.
 **`Error: Not connected. Run: tradingagents-investboard connect`**
 
 The machine has no usable token: it was never connected, the token file was removed, or the stored
-refresh token no longer works (you revoked the connection, or the account changed). Run `connect`
-again. `analyze` asks for the token before it starts the analysis, so this never costs you a run.
+refresh token no longer works. Run `connect` again. `analyze` asks for the token before it starts the
+analysis, so this never costs you a run.
+
+**`Investboard does not accept this connection`**
+
+Most often you revoked its access in Investboard. A new sign-in is refused too until you allow it
+again: open Your AI agents in Investboard, choose "Allow access again" for TradingAgents connect, and
+run the command again. If you did not revoke it, run `connect`.
+
+**`Your Investboard account has reached its AI agent connection limit`**
+
+The free plan connects one AI agent. End the other connection in Your AI agents, or use Premium, which
+has no limit, then run `connect` again.
 
 **`This connection does not cover market data and your position`**
 
@@ -166,8 +177,8 @@ run `analyze` again with `--register`.
 
 **The reports say that data was unavailable (`DATA_UNAVAILABLE`)**
 
-Investboard refused a data read with a daily cap (429) or a provider outage (503), and it is the only
-vendor configured for prices, indicators and fundamentals. TradingAgents then tells the agents that
+Investboard refused a data read with a daily cap (429) or could not answer it (500 and above, such as a
+provider outage), and it is the only vendor configured for prices, indicators and fundamentals. TradingAgents then tells the agents that
 the data could not be fetched and finishes the run without it. The warning it logs names the reason.
 `daily_read_cap_reached` is your own reads for this UTC day, spent, and it carries
 `retry_after_seconds`, the wait in whole seconds. `provider_unavailable` is the market-data provider

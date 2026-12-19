@@ -47,9 +47,12 @@ from mcp.client.auth import AuthorizationCodeResult, OAuthClientProvider, TokenS
 from mcp.client.streamable_http import create_mcp_http_client
 from mcp.shared.auth import OAuthClientInformationFull, OAuthClientMetadata, OAuthToken
 
+from .client import ALLOW_AGAIN
+
 DEFAULT_BASE_URL = "https://app.investboard.de"
 # The whole sign-in request: who the person is, staying signed in, and the one
-# permission. Nothing else is ever asked for.
+# permission. Investboard publishes the same three, and what it publishes is what
+# the SDK asks for.
 SIGN_IN_SCOPE = "openid offline_access investboard:use"
 # The read `connect` signs in with: it needs a connection, changes nothing and
 # is not counted against the daily read cap.
@@ -298,6 +301,13 @@ async def _sign_in() -> None:
         raise RuntimeError(f"Investboard did not ask for a sign-in (HTTP {response.status_code}).")
     if response.status_code < 400 or response.status_code == 404:
         return
+    if response.status_code == 401:
+        # The token is minutes old, so it is the connection that is refused. The
+        # registration stays: a new one would walk around the owner's own choice.
+        raise RuntimeError(
+            f"Signed in, but Investboard does not accept this connection. {ALLOW_AGAIN}, "
+            "then run the command again."
+        )
     try:
         body = response.json()
     except ValueError:

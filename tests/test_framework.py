@@ -48,9 +48,10 @@ def test_the_pypi_namesake_is_told_apart_from_the_framework(monkeypatch):
     assert _framework.INSTALL_COMMAND in message
 
 
-def test_an_older_framework_is_told_to_update(monkeypatch):
-    # Releases up to 0.4 kept the vendor table in `dataflows.interface`.
-    install(monkeypatch, "tradingagents.dataflows", "tradingagents.dataflows.interface")
+@pytest.mark.parametrize("table", ["interface", "router"], ids=["up to 0.5.0", "0.5.1"])
+def test_an_older_framework_is_told_to_update(monkeypatch, table):
+    # 0.5.1 has the router already, without the error a refused read needs.
+    install(monkeypatch, "tradingagents.dataflows", f"tradingagents.dataflows.{table}")
 
     message = _framework.missing()
 

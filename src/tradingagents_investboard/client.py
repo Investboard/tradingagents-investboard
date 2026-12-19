@@ -18,6 +18,18 @@ REASON_BY_STATUS = {
 }
 
 
+# Investboard answers 401 to a connection it no longer accepts. Access revoked
+# there leaves this machine's token looking valid, and refuses a new sign-in too
+# until it is allowed again, so `connect` alone cannot be the advice.
+ALLOW_AGAIN = (
+    "If you revoked its access in Investboard, open Your AI agents there "
+    "and choose Allow access again"
+)
+NOT_ACCEPTED = (
+    f"Investboard does not accept this connection. {ALLOW_AGAIN}. "
+    "Otherwise run: tradingagents-investboard connect"
+)
+
 # An older connection can lack what these reads need, and only a new sign-in can
 # ask for it. The server's own sentence names no command.
 RECONNECT = (
@@ -65,6 +77,8 @@ class InvestboardClient:
             details = error.get("details") or {}
             reason = details.get("reason") or REASON_BY_STATUS.get(response.status_code, "error")
             message = error.get("message") or response.text[:200]
+            if response.status_code == 401:
+                raise InvestboardApiError(response.status_code, reason, NOT_ACCEPTED)
             if reason == "insufficient_scope":
                 raise InvestboardApiError(response.status_code, reason, RECONNECT)
             # A 4xx is the caller's problem to fix, and `details` is where the

@@ -119,13 +119,13 @@ def _named(error: InvestboardApiError) -> str:
 def _translate(error: Exception, symbol: str) -> Exception:
     """The framework's own error taxonomy, so its vendor chain can act on ours.
 
-    A cap, a provider outage or a transport that never answered is an unavailable
-    vendor to the router: it asks the next one, and with none left it gives the
-    agents our sentence and the run continues. A credential fault, a paused
-    account, an instrument outside the data scope and a connection that was
-    never made are a configuration the user has to fix, and the message carries
-    the server's hint so the CLI prints the next step. An instrument the
-    provider does not carry is no market data.
+    A cap, a provider outage, a fault on the server or a transport that never
+    answered is an unavailable vendor to the router: it asks the next one, and
+    with none left it gives the agents our sentence and the run continues. A
+    credential fault, a paused account, an instrument outside the data scope and
+    a connection that was never made are a configuration the user has to fix, and
+    the message carries the server's hint so the CLI prints the next step. An
+    instrument the provider does not carry is no market data.
     """
     if isinstance(error, httpx.TransportError):
         return VendorUnavailableError(f"Investboard: the read did not complete: {error}")
@@ -147,7 +147,7 @@ def _translate(error: Exception, symbol: str) -> Exception:
             )
         return error
     if isinstance(error, InvestboardApiError):
-        if error.status in (429, 503):
+        if error.status == 429 or error.status >= 500:
             # `_unwrap` folds `details` into the message on a 4xx only, so a
             # 503 arrives without its reason: without naming it here, a daily
             # cap and a provider outage read as the same sentence.

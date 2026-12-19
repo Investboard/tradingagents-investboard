@@ -73,6 +73,8 @@ def test_building_a_provider_does_not_bind_the_callback_port(tmp_path):
     _provider(storage)
 
     probe = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    # As the listener does: a connection closed seconds ago is not a listener.
+    probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
     try:
         probe.bind(("127.0.0.1", CALLBACK_PORT))
     finally:
@@ -186,6 +188,9 @@ def test_connect_opens_the_browser_and_asks_for_the_one_permission(home, monkeyp
 
     auth.connect()
 
+    # The SDK asks for the scopes Investboard publishes, so what this package
+    # itself names is checked beside the request.
+    assert auth.SIGN_IN_SCOPE == REQUEST
     assert server.registered is not None
     assert server.registered["scope"] == REQUEST
     assert server.authorize["scope"] == REQUEST
@@ -253,6 +258,23 @@ def test_a_refused_connection_says_why(home, monkeypatch):
 
     with pytest.raises(RuntimeError, match=f"Signed in, but Investboard refused.*{message}"):
         auth.connect()
+
+
+def test_a_connection_ended_in_investboard_is_told_where_to_allow_it_again(home, monkeypatch):
+    """Access revoked there refuses every new token of this client. Signing in
+    again cannot repair it, and a second registration would walk around it."""
+    _store(home.parent, monkeypatch, obtained_at=time.time(), access="old")
+    data = json.loads(home.read_text(encoding="utf-8"))
+    data["client"]["issuer"] = ISSUER
+    home.write_text(json.dumps(data), encoding="utf-8")
+    monkeypatch.setenv("INVESTBOARD_BASE_URL", APP)
+    body = {"error": {"message": "Authentication required"}}
+    server = Investboard(monkeypatch, answer=(401, body))
+
+    with pytest.raises(RuntimeError, match="Your AI agents.*Allow access again"):
+        auth.connect()
+
+    assert server.registered is None
 
 
 def test_the_callback_records_the_code_the_state_and_the_issuer():
