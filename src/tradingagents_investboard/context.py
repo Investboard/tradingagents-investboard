@@ -35,9 +35,7 @@ import httpx
 
 from .client import InvestboardApiError, InvestboardClient
 
-NO_POLICY_NOTE = (
-    "No investment policy is on file for the owner; no mandate check will run on this run."
-)
+NO_POLICY_NOTE = "No investment policy is on file for the owner."
 NOT_ON_FILE = "not on file"
 UNMEASURED_HOUSEHOLD_WEIGHT = (
     "The household weight could not be measured: no holding in the household carried a "
@@ -180,12 +178,11 @@ def instrument_context_blocks(client: InvestboardClient, ticker: str) -> str:
     """Both blocks, each opened with a blank line so they sit after the framework's paragraph.
 
     No policy on file is stated, not raised: an owner without a mandate is a
-    normal state, the run still has value, and the policy check later records
-    ``no_policy``. That case is the server's ``no_policy`` reason and nothing
-    else. Keying on the 404 status instead would be wrong in both directions:
-    the API answers a plain 404 for other things, so an unrelated refusal would
-    reach the agents as "this owner has no mandate" and the whole analysis
-    would run unbound by one that exists.
+    normal state and the run still has value. That case is the server's
+    ``no_policy`` reason and nothing else. Keying on the 404 status instead
+    would be wrong in both directions: the API answers a plain 404 for other
+    things, so an unrelated refusal would reach the agents as "this owner has
+    no mandate" and the whole analysis would run unbound by one that exists.
 
     An instrument outside the data scope is raised with the server's hint,
     because every data read that follows would refuse the same way; the CLI

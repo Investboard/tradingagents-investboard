@@ -18,6 +18,26 @@ REASON_BY_STATUS = {
 }
 
 
+# Investboard answers 401 to a connection it no longer accepts. Access revoked
+# there leaves this machine's token looking valid, and refuses a new sign-in too
+# until it is allowed again, so `connect` alone cannot be the advice.
+ALLOW_AGAIN = (
+    "If you revoked its access in Investboard, open Your AI agents there "
+    "and choose Allow access again"
+)
+NOT_ACCEPTED = (
+    f"Investboard does not accept this connection. {ALLOW_AGAIN}. "
+    "Otherwise run: tradingagents-investboard connect"
+)
+
+# An older connection can lack what these reads need, and only a new sign-in can
+# ask for it. The server's own sentence names no command.
+RECONNECT = (
+    "This connection does not cover market data and your position. "
+    "Run: tradingagents-investboard connect"
+)
+
+
 class InvestboardApiError(Exception):
     def __init__(self, status: int, reason: str, message: str):
         super().__init__(f"{status} {reason}: {message}")
@@ -57,6 +77,10 @@ class InvestboardClient:
             details = error.get("details") or {}
             reason = details.get("reason") or REASON_BY_STATUS.get(response.status_code, "error")
             message = error.get("message") or response.text[:200]
+            if response.status_code == 401:
+                raise InvestboardApiError(response.status_code, reason, NOT_ACCEPTED)
+            if reason == "insufficient_scope":
+                raise InvestboardApiError(response.status_code, reason, RECONNECT)
             # A 4xx is the caller's problem to fix, and `details` is where the
             # server says which field it objected to. Without it a validation
             # failure reads as "422 subject_unresolvable: Invalid payload".
@@ -64,20 +88,6 @@ class InvestboardClient:
                 message = f"{message} (details: {json.dumps(details, default=str)[:500]})"
             raise InvestboardApiError(response.status_code, reason, message)
         return body.get("data")
-
-    def post_run(self, payload: dict[str, Any]) -> Any:
-        response = self._client.post(
-            "/api/v1/agent/runs",
-            json=payload,
-            headers={"idempotency-key": str(payload.get("framework_run_id", ""))},
-        )
-        return self._unwrap(response)
-
-    def list_runs(self, ticker: str, limit: int = 5) -> Any:
-        response = self._client.get(
-            "/api/v1/agent/runs", params={"ticker": ticker, "limit": str(limit)}
-        )
-        return self._unwrap(response)
 
     def _unwrap_text(self, response: httpx.Response) -> str:
         """A raw-body read (text/csv): a refusal still arrives as the JSON envelope."""
@@ -121,22 +131,6 @@ class InvestboardClient:
         if as_of:
             params["asOf"] = as_of
         return self._unwrap(self._client.get("/api/v1/agent/data/statements", params=params))
-
-    def get_news(self, ticker: str, start_date: str, end_date: str) -> Any:
-        return self._unwrap(
-            self._client.get(
-                "/api/v1/agent/data/news",
-                params={"ticker": ticker, "from": start_date, "to": end_date},
-            )
-        )
-
-    def get_insider(self, ticker: str, start_date: str, end_date: str) -> Any:
-        return self._unwrap(
-            self._client.get(
-                "/api/v1/agent/data/insider",
-                params={"ticker": ticker, "from": start_date, "to": end_date},
-            )
-        )
 
     def register_subject(self, ticker: str) -> Any:
         return self._unwrap(self._client.post("/api/v1/agent/subjects", json={"ticker": ticker}))

@@ -3,11 +3,14 @@ import json
 import os
 import socket
 import stat
+import threading
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 
 import httpx
+import httpx2
 import pytest
 from mcp.shared.auth import OAuthToken
 
@@ -64,29 +67,214 @@ async def test_the_token_directory_is_owner_only(tmp_path):
 
 
 def test_building_a_provider_does_not_bind_the_callback_port(tmp_path):
-    """`replay` asks for a token once per outbox entry, in one process.
-
-    Binding the loopback port when the provider is built made the second
-    entry fail with "Address already in use", so the port must stay free
-    until the interactive flow actually starts the listener.
-    """
+    """The listener belongs to the moment the browser opens, not to the provider."""
     storage = FileTokenStorage(tmp_path / "tokens.json")
-    _provider(storage, interactive=False)
-    _provider(storage, interactive=False)
+    _provider(storage)
+    _provider(storage)
 
     probe = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    # As the listener does: a connection closed seconds ago is not a listener.
+    probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
     try:
         probe.bind(("127.0.0.1", CALLBACK_PORT))
     finally:
         probe.close()
 
 
-async def test_the_non_interactive_flow_refuses_to_open_a_browser(tmp_path):
-    storage = FileTokenStorage(tmp_path / "tokens.json")
-    provider = _provider(storage, interactive=False)
+APP = "https://app.example"
+REQUEST = "openid offline_access investboard:use"
 
-    with pytest.raises(RuntimeError, match="tradingagents-investboard connect"):
-        await provider.context.redirect_handler("https://app.example/authorize")
+
+class Investboard:
+    """Investboard and its authorization server, as the SDK meets them.
+
+    The resource metadata advertises what an ordinary AI agent asks for, as the
+    live server does, and the 401 carries no challenge, as the live REST
+    addresses do. The browser is the person pressing Allow.
+    """
+
+    def __init__(self, monkeypatch, *, answer=(200, {"data": {}}), consent=None):
+        self.answer = answer
+        self.consent = consent or {"code": "code-1"}
+        self.requests: list[httpx2.Request] = []
+        self.authorize: dict[str, str] = {}
+        self.registered: dict | None = None
+        self.exchanged: dict[str, str] = {}
+        transport = httpx2.MockTransport(self.respond)
+        monkeypatch.setattr(
+            auth,
+            "create_mcp_http_client",
+            lambda auth: httpx2.AsyncClient(transport=transport, auth=auth),
+        )
+        monkeypatch.setattr(auth.webbrowser, "open", self.allow)
+
+    def respond(self, request: httpx2.Request) -> httpx2.Response:
+        self.requests.append(request)
+        url = str(request.url).split("?")[0]
+        if url == f"{APP}{auth.CONNECT_PATH}":
+            if request.headers.get("authorization") != "Bearer new-token":
+                return httpx2.Response(401, json={"data": None, "error": {"message": "no"}})
+            status, body = self.answer
+            return httpx2.Response(status, json=body)
+        if url == f"{APP}/.well-known/oauth-protected-resource/mcp":
+            return httpx2.Response(
+                200,
+                json={
+                    "resource": f"{APP}/mcp",
+                    "authorization_servers": [ISSUER],
+                    "scopes_supported": ["openid", "offline_access", "investboard:use"],
+                },
+            )
+        if url == f"{ISSUER}/.well-known/oauth-authorization-server":
+            return httpx2.Response(
+                200,
+                json={
+                    "issuer": ISSUER,
+                    "authorization_endpoint": f"{ISSUER}/oauth/authorize",
+                    "token_endpoint": TOKEN_ENDPOINT,
+                    "registration_endpoint": f"{ISSUER}/oauth/register",
+                    "response_types_supported": ["code"],
+                    "grant_types_supported": ["authorization_code", "refresh_token"],
+                    "code_challenge_methods_supported": ["S256"],
+                    "scopes_supported": ["openid", "offline_access", "portfolio:import"],
+                    "authorization_response_iss_parameter_supported": True,
+                },
+            )
+        if url == f"{ISSUER}/oauth/register":
+            self.registered = json.loads(request.content)
+            return httpx2.Response(201, json={**self.registered, "client_id": "client-1"})
+        if url == TOKEN_ENDPOINT:
+            self.exchanged = dict(urllib.parse.parse_qsl(request.content.decode()))
+            return httpx2.Response(
+                200,
+                json={
+                    "access_token": "new-token",
+                    "token_type": "Bearer",
+                    "expires_in": 86400,
+                    "refresh_token": "refresh-1",
+                },
+            )
+        raise AssertionError(f"unexpected request: {request.method} {url}")
+
+    def allow(self, url: str) -> None:
+        self.authorize = dict(urllib.parse.parse_qsl(urllib.parse.urlparse(url).query))
+        query = urllib.parse.urlencode(
+            {**self.consent, "state": self.authorize["state"], "iss": ISSUER}
+        )
+        target = f"{self.authorize['redirect_uri']}?{query}"
+
+        def press():
+            try:
+                urllib.request.urlopen(target, timeout=5).close()
+            except urllib.error.HTTPError:
+                pass  # the listener answers a refused consent with a 400
+
+        threading.Thread(target=press, daemon=True).start()
+
+    def paths(self) -> list[str]:
+        return [request.url.path for request in self.requests]
+
+
+@pytest.fixture
+def home(tmp_path, monkeypatch):
+    monkeypatch.setattr(auth, "TOKEN_DIR", tmp_path)
+    monkeypatch.setenv("INVESTBOARD_BASE_URL", APP)
+    return tmp_path / "tokens.json"
+
+
+def test_connect_opens_the_browser_and_asks_for_the_one_permission(home, monkeypatch):
+    """The whole sign-in, through the SDK's own flow."""
+    server = Investboard(monkeypatch)
+
+    auth.connect()
+
+    # The SDK asks for the scopes Investboard publishes, so what this package
+    # itself names is checked beside the request.
+    assert auth.SIGN_IN_SCOPE == REQUEST
+    assert server.registered is not None
+    assert server.registered["scope"] == REQUEST
+    assert server.authorize["scope"] == REQUEST
+    # The token is issued for the resource Investboard checks it against.
+    assert server.authorize["resource"] == f"{APP}/mcp"
+    assert server.exchanged["resource"] == f"{APP}/mcp"
+    stored = json.loads(home.read_text(encoding="utf-8"))
+    assert stored["tokens"]["access_token"] == "new-token"
+    assert stored["client"]["client_id"] == "client-1"
+    assert auth.access_token() == "new-token"
+
+
+def test_connect_never_opens_an_mcp_session(home, monkeypatch):
+    """Investboard lets a guest open one, so it never leads to a sign-in."""
+    server = Investboard(monkeypatch)
+
+    auth.connect()
+
+    assert "/mcp" not in server.paths()
+
+
+def test_connect_replaces_a_stored_token_and_keeps_the_registration(home, monkeypatch):
+    """An older token can answer the sign-in read and still be refused every data
+    read. A second registration would be a second connection in Investboard."""
+    _store(home.parent, monkeypatch, obtained_at=time.time(), access="old")
+    data = json.loads(home.read_text(encoding="utf-8"))
+    data["client"]["issuer"] = ISSUER
+    home.write_text(json.dumps(data), encoding="utf-8")
+    monkeypatch.setenv("INVESTBOARD_BASE_URL", APP)
+    server = Investboard(monkeypatch)
+
+    auth.connect()
+
+    assert server.authorize["scope"] == REQUEST
+    assert server.authorize["client_id"] == "client-1"
+    assert server.registered is None
+    assert auth.access_token() == "new-token"
+
+
+def test_a_sign_in_that_is_given_up_keeps_the_connection_there_was(home, monkeypatch):
+    _store(home.parent, monkeypatch, obtained_at=time.time(), access="old")
+    monkeypatch.setenv("INVESTBOARD_BASE_URL", APP)
+    Investboard(monkeypatch, consent={"error": "access_denied"})
+
+    with pytest.raises(Exception, match="access_denied"):
+        auth.connect()
+
+    assert auth.access_token() == "old"
+
+
+def test_an_owner_without_a_mandate_is_connected(home, monkeypatch):
+    body = {"error": {"message": "No policy", "details": {"reason": "no_policy"}}}
+    Investboard(monkeypatch, answer=(404, body))
+
+    auth.connect()
+
+    assert auth.access_token() == "new-token"
+
+
+def test_a_refused_connection_says_why(home, monkeypatch):
+    """Free holds one connection; the server says what to do about it."""
+    message = "This plan allows one connected AI agent."
+    body = {"error": {"message": message, "details": {"reason": "connection_limit"}}}
+    Investboard(monkeypatch, answer=(403, body))
+
+    with pytest.raises(RuntimeError, match=f"Signed in, but Investboard refused.*{message}"):
+        auth.connect()
+
+
+def test_a_connection_ended_in_investboard_is_told_where_to_allow_it_again(home, monkeypatch):
+    """Access revoked there refuses every new token of this client. Signing in
+    again cannot repair it, and a second registration would walk around it."""
+    _store(home.parent, monkeypatch, obtained_at=time.time(), access="old")
+    data = json.loads(home.read_text(encoding="utf-8"))
+    data["client"]["issuer"] = ISSUER
+    home.write_text(json.dumps(data), encoding="utf-8")
+    monkeypatch.setenv("INVESTBOARD_BASE_URL", APP)
+    body = {"error": {"message": "Authentication required"}}
+    server = Investboard(monkeypatch, answer=(401, body))
+
+    with pytest.raises(RuntimeError, match="Your AI agents.*Allow access again"):
+        auth.connect()
+
+    assert server.registered is None
 
 
 def test_the_callback_records_the_code_the_state_and_the_issuer():

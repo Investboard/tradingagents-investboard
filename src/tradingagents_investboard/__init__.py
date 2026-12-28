@@ -1,3 +1,3 @@
-"""Connect a locally run TradingAgents analysis to Investboard."""
+"""Run TradingAgents with your Investboard data, mandate and position."""
 
-__version__ = "0.3.0"
+__version__ = "0.4.0"
